@@ -122,3 +122,81 @@ test('proof execution failures retain the existing returned-error behavior', t =
     })().catch(error => { console.error(error); process.exitCode = 1 })
   `)
 })
+
+test('buildEthProof decodes the manager commitment receipt and derives the mint recipient', t => {
+  runIsolated(t, `
+    const assert = require('node:assert/strict')
+    const Module = require('node:module')
+    const load = Module._load
+    const { AbiCoder } = require('ethers/abi')
+    const { id } = require('ethers/hash')
+    const { Header, Log } = require('eth-object')
+    const { encodeRlp } = require('ethers/utils')
+    const { keccak256 } = require('ethers/crypto')
+    const root = Buffer.alloc(32, 5)
+    const hash = '0x' + root.toString('hex')
+    const block = { parentHash: hash, sha3Uncles: hash, miner: '0x' + '00'.repeat(20), stateRoot: hash,
+      transactionsRoot: hash, receiptsRoot: hash, logsBloom: '0x' + '00'.repeat(256), difficulty: '0x0',
+      number: '0x7', gasLimit: '0x1000', gasUsed: '0x1', timestamp: '0x2', extraData: '0x',
+      mixHash: hash, nonce: '0x' + '00'.repeat(8), transactions: [keccak256('0x11')] }
+    const base = Header.fromRpc(block).raw.map(b => '0x' + b.toString('hex'))
+    let receiptIndex = 0
+    let wrongReceiptHeader = false
+    const commitment = '62690d4c9a4e9576a8f14a0ed23c2905f838358c31bceb0a2c140cfcd1d1185a'
+    const destination = 'bcrt1z5dvzzgykc49xhtu3hwvqmra5gp7qxq645gzl64fvg2urrf73v2tqn9pwue'
+    const freezer = '0x' + '23'.repeat(20)
+    const abi = AbiCoder.defaultAbiCoder()
+    const log = Log.fromRpc({ address: '0x28bD37C0926575f2568ea8f297c0745EF16174Ab',
+      topics: [id('TokenFreezeP2MR(uint64,address,uint256,bytes32)'), abi.encode(['uint64'], [77]),
+        abi.encode(['address'], [freezer])],
+      data: abi.encode(['uint256', 'bytes32'], [100000000, '0x' + commitment]) }).raw
+    const proof = { txProof: [root], receiptProof: [root], txIndex: 0 }
+    const replacements = {
+      'eth-proof': {
+        VerifyProof: { getTxFromTxProofAt: () => ({ hex: '0x11', serialize: () => Buffer.from([0x11]) }),
+          getReceiptFromReceiptProofAt: () => ({ hex: '0x22', setOfLogs: [log] }),
+          getRootFromProof: () => root },
+        GetProof: class {
+          transactionProof () { return { ...proof, header: Header.fromRpc(block) } }
+          receiptProof () { return { ...proof, txIndex: receiptIndex, header: Header.fromRpc(
+            wrongReceiptHeader ? { ...block, number: '0x8' } : block) } }
+        }
+      },
+      'ethers/providers': { JsonRpcProvider: class { send (method, args) { assert.equal(method, 'eth_getBlockByNumber'); assert.deepEqual(args, ['0x7', false]); return block } } }
+    }
+    Module._load = function (request) {
+      if (Object.hasOwn(replacements, request)) return replacements[request]
+      return load.apply(this, arguments)
+    }
+    const { utils } = require(process.argv[1])
+    ;(async () => {
+      const options = { ethtxid: block.transactions[0], network: { bech32: 'bcrt' },
+        expectedPayment: { commitment, destination, amount: '100000000', assetGuid: '77', freezer } }
+      for (const [fields, suffix] of [
+        [{}, []],
+        [{ baseFeePerGas: '0x0' }, ['0x']],
+        [{ withdrawalsRoot: hash }, [hash]],
+        [{ blobGasUsed: '0x0', excessBlobGas: '0x102', parentBeaconBlockRoot: hash }, ['0x', '0x0102', hash]],
+        [{ requestsHash: hash }, [hash]],
+      ]) {
+        Object.assign(block, fields)
+        base.push(...suffix)
+        block.hash = keccak256(encodeRlp(base))
+        const result = await utils.buildEthProof(options)
+        assert.equal(result.blockhash, block.hash.slice(2))
+        assert.equal(result.destinationaddress, destination)
+        assert.equal(result.paymentCommitment, commitment)
+        assert.equal(result.amount, '100000000')
+        assert.equal(result.assetguid, '77')
+      }
+      wrongReceiptHeader = true
+      assert.match((await utils.buildEthProof(options)).message, /Proof header mismatch/)
+      wrongReceiptHeader = false
+      receiptIndex = 1
+      assert.match((await utils.buildEthProof(options)).message, /Receipt index mismatch/)
+      receiptIndex = 0
+      block.requestsHash = '0x' + '00'.repeat(32)
+      assert.match((await utils.buildEthProof(options)).message, /BlockHash mismatch/)
+    })().catch(error => { console.error(error); process.exitCode = 1 })
+  `)
+})

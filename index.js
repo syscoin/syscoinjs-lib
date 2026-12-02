@@ -964,7 +964,8 @@ Syscoin.prototype.assetAllocationMint = async function (assetOpts, txOpts, asset
     }
   }
   if (!assetMap) {
-    const ethProof = await utils.buildEthProof(assetOpts)
+    const ethProof = await utils.buildEthProof({ ...assetOpts, network: this.network })
+    if (ethProof instanceof Error) throw ethProof
     let changeAddress
     if (this.Signer) {
       changeAddress = await this.Signer.getNewChangeAddress()

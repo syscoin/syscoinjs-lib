@@ -1196,6 +1196,68 @@ async function signWithWIF (psbt, wif, network) {
     return await signPSBTWithWIF(psbt, wif, network)
   }
 }
+const genesisByPrefix = {
+  sys: '0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab',
+  tsys: '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222',
+  bcrt: '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'
+}
+
+function paymentAddressFromCommitment (paymentCommitment, network) {
+  const genesis = genesisByPrefix[network?.bech32]
+  if (!genesis || typeof paymentCommitment !== 'string' || !/^[0-9a-f]{64}$/.test(paymentCommitment) || /^0+$/.test(paymentCommitment)) {
+    throw new Error('Invalid Syscoin payment commitment or network')
+  }
+  const leaf = Buffer.from(bjs.crypto.taggedHash('TapLeaf', Buffer.concat([
+    Buffer.from([0xc2, 68, 0x53, 32]), Buffer.from(genesis, 'hex').reverse(),
+    Buffer.from([32]), Buffer.from(paymentCommitment, 'hex'), Buffer.from([0xac])
+  ])))
+  const sibling = Buffer.from(bjs.crypto.taggedHash('TapLeaf', Buffer.from([0xc0, 1, 0x6a])))
+  const branch = bjs.crypto.taggedHash('TapBranch', Buffer.concat([leaf, sibling].sort(Buffer.compare)))
+  return bjs.address.toBech32(branch, 2, network.bech32)
+}
+
+const paymentFreezeTopic = keccak256(Buffer.from('TokenFreezeP2MR(uint64,address,uint256,bytes32)')).slice(2)
+
+// Sysgeth types.Header RLP order. Quantities use minimal big-endian bytes.
+// Fixed-width byte strings retain their leading zeroes.
+const headerFields = [
+  ['parentHash', 32], ['sha3Uncles', 32], ['miner', 20], ['stateRoot', 32],
+  ['transactionsRoot', 32], ['receiptsRoot', 32], ['logsBloom', 256],
+  ['difficulty'], ['number'], ['gasLimit'], ['gasUsed'], ['timestamp'],
+  ['extraData', null], ['mixHash', 32], ['nonce', 8], ['baseFeePerGas'],
+  ['withdrawalsRoot', 32], ['blobGasUsed'], ['excessBlobGas'],
+  ['parentBeaconBlockRoot', 32], ['requestsHash', 32]
+]
+
+function rpcHeaderBytes (block) {
+  let length = headerFields.length
+  while (length > 15 && block[headerFields[length - 1][0]] == null) length--
+  return headerFields.slice(0, length).map(([name, width], index) => {
+    const value = block[name]
+    if (value == null && index >= 15) return Buffer.alloc(0)
+    if (typeof value !== 'string') throw new Error('Missing header field: ' + name)
+    if (width === undefined) {
+      if (!/^0x(?:0|[1-9a-f][0-9a-f]*)$/i.test(value)) throw new Error('Invalid header quantity: ' + name)
+      if (value === '0x0') return Buffer.alloc(0)
+      const digits = value.slice(2)
+      return Buffer.from(digits.padStart(digits.length + digits.length % 2, '0'), 'hex')
+    }
+    if (!/^0x(?:[0-9a-f]{2})*$/i.test(value) || (width !== null && value.length !== 2 + 2 * width)) {
+      throw new Error('Invalid header bytes: ' + name)
+    }
+    return Buffer.from(value.slice(2), 'hex')
+  })
+}
+
+function checkProofHeader (proofHeader, canonicalHeader, minimumLength) {
+  // eth-object retains fields through London. Check every retained field;
+  // the canonical hash below commits to all RPC header fields.
+  if (proofHeader.length < minimumLength || proofHeader.length > canonicalHeader.length ||
+      !proofHeader.every((field, i) => Buffer.from(field).equals(canonicalHeader[i]))) {
+    throw new Error('Proof header mismatch')
+  }
+}
+
 /* buildEthProof
 Purpose: Build Ethereum SPV proof using eth-proof library
 Param assetOpts: Required. Object containing web3url and ethtxid fields populated
@@ -1211,8 +1273,11 @@ async function buildEthProof (assetOpts) {
     const txHash = assetOpts.ethtxid.startsWith('0x') ? assetOpts.ethtxid : `0x${assetOpts.ethtxid}`
     let result = await ethProof.transactionProof(txHash)
     const txObj = await VerifyProof.getTxFromTxProofAt(result.txProof, result.txIndex)
-    const txvalue = txObj.hex.substring(2) // remove hex prefix
+    if (keccak256(txObj.serialize()) !== txHash.toLowerCase()) throw new Error('Proven transaction hash mismatch')
+    const txvalue = txObj.hex.substring(2) // Core expects the transaction payload without its type prefix
     let destinationaddress
+    let freezer
+    let paymentCommitment
     const txroot = result.header[4].toString('hex')
     const txRootFromProof = VerifyProof.getRootFromProof(result.txProof)
     if (txroot !== txRootFromProof.toString('hex')) {
@@ -1220,21 +1285,29 @@ async function buildEthProof (assetOpts) {
     }
     const txparentnodes = encode(result.txProof).toString('hex')
     const txpath = encode(result.txIndex).toString('hex')
-    const blocknumber = parseInt(result.header[8].toString('hex'), 16)
-    const block = await web3Provider.getBlock(blocknumber)
-    const blockhash = block.hash.substring(2) // remove hex prefix
-    const receiptroot = result.header[5].toString('hex')
+    const height = BigInt('0x' + (result.header[8].toString('hex') || '0'))
+    if (height > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Invalid proof block number')
+    const blocknumber = Number(height)
+    const block = await web3Provider.send('eth_getBlockByNumber', ['0x' + height.toString(16), false])
+    if (!block || !/^0x[0-9a-f]{64}$/i.test(block.hash)) throw new Error('Invalid RPC block')
+    const canonicalHeader = rpcHeaderBytes(block)
+    checkProofHeader(result.header, canonicalHeader, block.baseFeePerGas == null ? 15 : 16)
+    const blockhash = keccak256(encode(canonicalHeader)).slice(2)
+    if (blockhash !== block.hash.slice(2).toLowerCase()) throw new Error('BlockHash mismatch')
+    const txIndex = Number(result.txIndex)
+    if (!Number.isSafeInteger(txIndex) || txIndex < 0 || block.transactions?.[txIndex]?.toLowerCase() !== txHash.toLowerCase()) {
+      throw new Error('Transaction index mismatch')
+    }
+    const receiptroot = canonicalHeader[5].toString('hex')
     result = await ethProof.receiptProof(txHash)
+    checkProofHeader(result.header, canonicalHeader, block.baseFeePerGas == null ? 15 : 16)
+    if (Number(result.txIndex) !== txIndex) throw new Error('Receipt index mismatch')
     const txReceipt = await VerifyProof.getReceiptFromReceiptProofAt(result.receiptProof, result.txIndex)
     const receiptRootFromProof = VerifyProof.getRootFromProof(result.receiptProof)
     if (receiptroot !== receiptRootFromProof.toString('hex')) {
       throw new Error('ReceiptRoot mismatch')
     }
     const receiptparentnodes = encode(result.receiptProof).toString('hex')
-    const blockHashFromHeader = VerifyProof.getBlockHashFromHeader(result.header)
-    if (blockhash !== blockHashFromHeader.toString('hex')) {
-      throw new Error('BlockHash mismatch')
-    }
     const receiptvalue = txReceipt.hex.substring(2) // remove hex prefix
     let amount = new web3.utils.BN(0)
     let assetguid
@@ -1245,6 +1318,16 @@ async function buildEthProof (assetOpts) {
         continue
       }
 
+      if (log.address.toLowerCase() === VaultManager.toLowerCase() &&
+          log.topics[0].toString('hex').toLowerCase() === paymentFreezeTopic) {
+        const decoded = web3.eth.abi.decodeParameters(['uint256', 'bytes32'], log.data)
+        amount = decoded[0].toString()
+        freezer = '0x' + log.topics[2].toString('hex').slice(-40)
+        paymentCommitment = decoded[1].slice(2)
+        destinationaddress = paymentAddressFromCommitment(paymentCommitment, assetOpts.network)
+        assetguid = web3.utils.hexToNumberString('0x' + log.topics[1].toString('hex'))
+        break
+      }
       if (
         log.topics[0].toString('hex').toLowerCase() === tokenFreezeFunction.toLowerCase() &&
         log.address.toLowerCase() === VaultManager.toLowerCase()
@@ -1262,8 +1345,13 @@ async function buildEthProof (assetOpts) {
       }
     }
 
+    const expected = assetOpts.expectedPayment
+    if (expected && (paymentCommitment !== expected.commitment || destinationaddress !== expected.destination ||
+        amount !== expected.amount || assetguid !== expected.assetGuid || freezer !== expected.freezer?.toLowerCase())) {
+      throw new Error('Proven payment does not match the transfer')
+    }
     const ethtxid = web3.utils.sha3(Buffer.from(txvalue, 'hex')).substring(2) // not txid but txhash of the tx object used for calculating tx commitment without requiring transaction deserialization
-    return { ethtxid, blockhash, assetguid, destinationaddress, amount, txvalue, txroot, txparentnodes, txpath, blocknumber, receiptvalue, receiptroot, receiptparentnodes }
+    return { ethtxid, blockhash, assetguid, paymentCommitment, destinationaddress, amount, txvalue, txroot, txparentnodes, txpath, blocknumber, receiptvalue, receiptroot, receiptparentnodes }
   } catch (e) {
     console.log('Exception: ' + e.message)
     return e
@@ -2152,6 +2240,7 @@ module.exports = {
   fetchEstimateFee,
   sendRawTransaction,
   buildEthProof,
+  paymentAddressFromCommitment,
   signWithWIF,
   signWithKeyPair,
   setTaprootMetadata,
