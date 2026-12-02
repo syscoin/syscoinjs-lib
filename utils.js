@@ -1218,6 +1218,18 @@ function paymentAddressFromCommitment (paymentCommitment, network) {
 
 const paymentFreezeTopic = keccak256(Buffer.from('TokenFreezeP2MR(uint64,address,uint256,bytes32)')).slice(2)
 
+// Core retains the transaction-body digest for the first vault deposit.
+function mintReplayId (bodyHash, firstFreezeIndex, receiptLogIndex) {
+  if (!/^0x[0-9a-f]{64}$/i.test(bodyHash) || !Number.isSafeInteger(firstFreezeIndex) || firstFreezeIndex < 0 ||
+      !Number.isSafeInteger(receiptLogIndex) || receiptLogIndex < firstFreezeIndex || receiptLogIndex > 0xffffffff) {
+    throw new Error('Invalid mint replay identity')
+  }
+  if (receiptLogIndex === firstFreezeIndex) return bodyHash.toLowerCase()
+  const index = Buffer.alloc(4)
+  index.writeUInt32BE(receiptLogIndex)
+  return keccak256(Buffer.concat([Buffer.from('SYS_P2MR_MINT_LOG_V1'), Buffer.from(bodyHash.slice(2), 'hex'), index]))
+}
+
 // Sysgeth types.Header RLP order. Quantities use minimal big-endian bytes.
 // Fixed-width byte strings retain their leading zeroes.
 const headerFields = [
@@ -1276,7 +1288,6 @@ async function buildEthProof (assetOpts) {
     if (keccak256(txObj.serialize()) !== txHash.toLowerCase()) throw new Error('Proven transaction hash mismatch')
     const txvalue = txObj.hex.substring(2) // Core expects the transaction payload without its type prefix
     let destinationaddress
-    let freezer
     let paymentCommitment
     const txroot = result.header[4].toString('hex')
     const txRootFromProof = VerifyProof.getRootFromProof(result.txProof)
@@ -1303,55 +1314,62 @@ async function buildEthProof (assetOpts) {
     checkProofHeader(result.header, canonicalHeader, block.baseFeePerGas == null ? 15 : 16)
     if (Number(result.txIndex) !== txIndex) throw new Error('Receipt index mismatch')
     const txReceipt = await VerifyProof.getReceiptFromReceiptProofAt(result.receiptProof, result.txIndex)
+    if (!Buffer.from(txReceipt.postTransactionState).equals(Buffer.from([1]))) throw new Error('Proven transaction did not succeed')
     const receiptRootFromProof = VerifyProof.getRootFromProof(result.receiptProof)
     if (receiptroot !== receiptRootFromProof.toString('hex')) {
       throw new Error('ReceiptRoot mismatch')
     }
     const receiptparentnodes = encode(result.receiptProof).toString('hex')
     const receiptvalue = txReceipt.hex.substring(2) // remove hex prefix
-    let amount = new web3.utils.BN(0)
+    const expected = assetOpts.expectedPayment
+    const requestedIndex = assetOpts.receiptLogIndex
+    if (requestedIndex !== undefined && (!Number.isSafeInteger(requestedIndex) || requestedIndex < 0 || requestedIndex >= txReceipt.setOfLogs.length)) {
+      throw new Error('Invalid freeze event index')
+    }
+    let firstFreezeIndex
+    let selectedIndex
+    let amount
     let assetguid
     for (let i = 0; i < txReceipt.setOfLogs.length; i++) {
       const log = Log.fromRaw(txReceipt.setOfLogs[i]).toObject()
-
-      if (!log.topics || log.topics.length !== 3) {
-        continue
-      }
-
-      if (log.address.toLowerCase() === VaultManager.toLowerCase() &&
-          log.topics[0].toString('hex').toLowerCase() === paymentFreezeTopic) {
-        const decoded = web3.eth.abi.decodeParameters(['uint256', 'bytes32'], log.data)
+      const topic = log.topics?.[0]?.toString('hex').toLowerCase()
+      if (log.address.toLowerCase() !== VaultManager.toLowerCase() ||
+          (topic !== paymentFreezeTopic && topic !== tokenFreezeFunction)) continue
+      if (firstFreezeIndex === undefined) firstFreezeIndex = i
+      if (requestedIndex !== undefined && i !== requestedIndex) continue
+      if (log.topics.length !== 3) throw new Error('Invalid vault freeze topics')
+      const guid = web3.utils.hexToNumberString('0x' + log.topics[1].toString('hex'))
+      if (topic === tokenFreezeFunction) {
+        if (expected || i !== firstFreezeIndex) continue
+        if (txReceipt.setOfLogs.length > 10) throw new Error('Legacy mint receipt exceeds ten logs')
+        const decoded = web3.eth.abi.decodeParameters(['uint', 'string'], log.data)
         amount = decoded[0].toString()
-        freezer = '0x' + log.topics[2].toString('hex').slice(-40)
-        paymentCommitment = decoded[1].slice(2)
-        destinationaddress = paymentAddressFromCommitment(paymentCommitment, assetOpts.network)
-        assetguid = web3.utils.hexToNumberString('0x' + log.topics[1].toString('hex'))
+        destinationaddress = decoded[1].trim()
+        assetguid = guid
+        selectedIndex = i
         break
       }
-      if (
-        log.topics[0].toString('hex').toLowerCase() === tokenFreezeFunction.toLowerCase() &&
-        log.address.toLowerCase() === VaultManager.toLowerCase()
-      ) {
-        // Decode indexed parameters from topics
-        assetguid = web3.utils.hexToNumberString('0x' + log.topics[1].toString('hex'))
-        // Decode non-indexed parameters from data
-        const paramResults = web3.eth.abi.decodeParameters(
-          ['uint', 'string'],
-          log.data
-        )
-        amount = web3.utils.toBN(paramResults[0]).toString()
-        destinationaddress = paramResults[1].trim()
-        break
-      }
+      if (!/^0x[0-9a-f]{128}$/i.test(log.data)) throw new Error('Invalid vault payment data')
+      if (!/^0{48}[0-9a-f]{16}$/i.test(log.topics[1].toString('hex')) ||
+          !/^0{24}[0-9a-f]{40}$/i.test(log.topics[2].toString('hex')) || guid === '0') throw new Error('Invalid vault payment topics')
+      const decoded = web3.eth.abi.decodeParameters(['uint256', 'bytes32'], log.data)
+      const commitment = decoded[1].slice(2)
+      const destination = paymentAddressFromCommitment(commitment, assetOpts.network)
+      const payer = '0x' + log.topics[2].toString('hex').slice(-40)
+      if (expected && (commitment !== expected.commitment || destination !== expected.destination ||
+          decoded[0].toString() !== expected.amount || guid !== expected.assetGuid || payer !== expected.freezer?.toLowerCase())) continue
+      if (selectedIndex !== undefined) throw new Error('Multiple matching vault payments; specify the receipt log index')
+      selectedIndex = i
+      paymentCommitment = commitment
+      destinationaddress = destination
+      assetguid = guid
+      amount = decoded[0].toString()
+      if (requestedIndex !== undefined || !expected) break
     }
-
-    const expected = assetOpts.expectedPayment
-    if (expected && (paymentCommitment !== expected.commitment || destinationaddress !== expected.destination ||
-        amount !== expected.amount || assetguid !== expected.assetGuid || freezer !== expected.freezer?.toLowerCase())) {
-      throw new Error('Proven payment does not match the transfer')
-    }
-    const ethtxid = web3.utils.sha3(Buffer.from(txvalue, 'hex')).substring(2) // not txid but txhash of the tx object used for calculating tx commitment without requiring transaction deserialization
-    return { ethtxid, blockhash, assetguid, paymentCommitment, destinationaddress, amount, txvalue, txroot, txparentnodes, txpath, blocknumber, receiptvalue, receiptroot, receiptparentnodes }
+    if (selectedIndex === undefined) throw new Error('Proven payment does not match the transfer')
+    const bodyHash = keccak256(Buffer.from(txvalue, 'hex'))
+    const ethtxid = mintReplayId(bodyHash, firstFreezeIndex, selectedIndex).slice(2)
+    return { ethtxid, receiptLogIndex: selectedIndex, blockhash, assetguid, paymentCommitment, destinationaddress, amount, txvalue, txroot, txparentnodes, txpath, blocknumber, receiptvalue, receiptroot, receiptparentnodes }
   } catch (e) {
     console.log('Exception: ' + e.message)
     return e
@@ -2240,6 +2258,7 @@ module.exports = {
   fetchEstimateFee,
   sendRawTransaction,
   buildEthProof,
+  mintReplayId,
   paymentAddressFromCommitment,
   signWithWIF,
   signWithKeyPair,

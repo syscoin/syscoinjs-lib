@@ -150,11 +150,13 @@ test('buildEthProof decodes the manager commitment receipt and derives the mint 
       topics: [id('TokenFreezeP2MR(uint64,address,uint256,bytes32)'), abi.encode(['uint64'], [77]),
         abi.encode(['address'], [freezer])],
       data: abi.encode(['uint256', 'bytes32'], [100000000, '0x' + commitment]) }).raw
+    const appLog = Log.fromRpc({ address: freezer, topics: [id('ForeignEvent()')], data: '0x' }).raw
+    let logs = [log]
     const proof = { txProof: [root], receiptProof: [root], txIndex: 0 }
     const replacements = {
       'eth-proof': {
         VerifyProof: { getTxFromTxProofAt: () => ({ hex: '0x11', serialize: () => Buffer.from([0x11]) }),
-          getReceiptFromReceiptProofAt: () => ({ hex: '0x22', setOfLogs: [log] }),
+          getReceiptFromReceiptProofAt: () => ({ hex: '0x22', postTransactionState: Buffer.from([1]), setOfLogs: logs }),
           getRootFromProof: () => root },
         GetProof: class {
           transactionProof () { return { ...proof, header: Header.fromRpc(block) } }
@@ -189,6 +191,20 @@ test('buildEthProof decodes the manager commitment receipt and derives the mint 
         assert.equal(result.amount, '100000000')
         assert.equal(result.assetguid, '77')
       }
+      logs = [appLog, log, ...Array(10).fill(appLog), log]
+      assert.match((await utils.buildEthProof(options)).message, /Multiple matching/)
+      const first = await utils.buildEthProof({ ...options, receiptLogIndex: 1 })
+      const second = await utils.buildEthProof({ ...options, receiptLogIndex: 12 })
+      assert.equal(first.ethtxid, keccak256('0x11').slice(2))
+      assert.equal(second.ethtxid, utils.mintReplayId(keccak256('0x11'), 1, 12).slice(2))
+      assert.equal(second.receiptLogIndex, 12)
+      assert.match((await utils.buildEthProof({ ...options, receiptLogIndex: 5 })).message, /does not match/)
+      assert.match((await utils.buildEthProof({ ...options, receiptLogIndex: 13 })).message, /Invalid freeze event index/)
+      const body = '0x373b719c17361107929c181c26f6ddc583b7fb5c32ab6e92ebc4ee735b519e6d'
+      assert.equal(utils.mintReplayId(body, 1, 1), body)
+      assert.equal(utils.mintReplayId(body, 1, 11), '0xe5d150f01a3567c5ad5ba34a6d87223eb84c11812b57c010c5dac4d7a26447be')
+      assert.equal(utils.mintReplayId(body, 1, 12), '0x12c774f6f7e13cc4c7a9bc097cef0f0504b6b8125bb58d709c9426429f2fa69e')
+      logs = [log]
       wrongReceiptHeader = true
       assert.match((await utils.buildEthProof(options)).message, /Proof header mismatch/)
       wrongReceiptHeader = false
