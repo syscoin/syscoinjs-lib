@@ -226,3 +226,17 @@ test('sanitizeBlockbookUTXOs accepts a new raw asset beside a nonempty sanitized
   t.ok(mixed.assets.has(OTHER_ASSET), 'adds metadata for the newly encountered modern asset')
   t.end()
 })
+
+test('witness inputs and outputs survive PSBT serialization above the safe Number range', async t => {
+  const builder = new SyscoinJSLib(null, null, NETWORK)
+  const address = utils.bitcoinjs.address.toBech32(Buffer.alloc(20, 3), 0, NETWORK.bech32)
+  const input = rawUtxo('d', { value: '9007199255740993' })
+  const recipient = new BN('9007199254740993')
+  const { psbt, fee } = await builder.createTransaction({ rbf: true }, address, [{ address, value: recipient }],
+    new BN(2), address, { utxos: [input] })
+  const roundtrip = utils.bitcoinjs.Psbt.fromBase64(psbt.toBase64(), { network: NETWORK })
+  t.equal(roundtrip.data.inputs[0].witnessUtxo.value, 9007199255740993n)
+  t.equal(roundtrip.txOutputs[0].value, 9007199254740993n)
+  t.equal(roundtrip.txOutputs[1].value + BigInt(fee.toString()), 1000000n)
+  t.end()
+})

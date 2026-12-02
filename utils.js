@@ -1561,16 +1561,12 @@ function setPoDA (bjstx, blobData) {
   if (!blobData) {
     return
   }
-  for (let key = 0; key < bjstx.outs.length; key++) {
-    const out = bjstx.outs[key]
-    const chunksIn = bjs.script.decompile(out.script)
-    if (chunksIn[0] !== bjs.opcodes.OP_RETURN) {
-      continue
-    }
-    bjstx.outs.splice(key, 1)
-    const updatedData = [chunksIn[1], blobData]
-    bjstx.addOutput(bjs.payments.embed({ data: [Buffer.concat(updatedData)] }).output, BigInt(0))
-  }
+  const commitment = syscointx.getPoDAFromTx(bjstx)
+  if (!commitment) throw new Error('Missing signed PoDA commitment')
+  const output = bjstx.outs.find(out => out.script[0] === bjs.opcodes.OP_RETURN)
+  // Core extracts the CompactSize-framed vector and restores this signed output in place.
+  const payload = syscointx.bufferUtils.serializePoDA({ blobHash: commitment.blobHash, blobData })
+  output.script = bjs.payments.embed({ data: [payload] }).output
 }
 function copyPSBT (psbt, networkIn, outputIndexToModify, outputScript) {
   const psbtNew = new bjs.Psbt({ network: networkIn })
@@ -2073,7 +2069,7 @@ function scriptWitnessToWitnessStack (buffer) {
 
 // Match bitcoinjs prevout validation without its fee < 0 restriction:
 // Syscoin allocation burns can legitimately produce more native SYS than they consume.
-function inputFinalizeGetAmts (inputs, tx, cache, mustFinalize) {
+function inputFinalizeGetAmts (inputs, tx, cache, mustFinalize, blobData) {
   let inputAmount = 0n
   inputs.forEach((input, idx) => {
     if (mustFinalize && input.finalScriptSig) { tx.ins[idx].script = input.finalScriptSig }
@@ -2109,7 +2105,15 @@ function inputFinalizeGetAmts (inputs, tx, cache, mustFinalize) {
   /* if (fee < 0) {
     throw new Error('Outputs are spending more than Inputs');
   } */
-  const bytes = tx.virtualSize()
+  let bytes = tx.virtualSize()
+  if (syscointx.utils.isPoDATx(tx.version) && blobData instanceof Uint8Array && blobData.length <= 2097152) {
+    const commitment = syscointx.getPoDAFromTx(tx)
+    // Only the signed commitment can authorize a sidecar discount for the fee guard.
+    if (commitment && web3.utils.sha3(blobData).slice(2) === Buffer.from(commitment.blobHash).toString('hex')) {
+      bytes += Math.floor(blobData.length / 100)
+    }
+  }
+  cache.__POLICY_VSIZE = bytes
   cache.__FEE = fee
   cache.__EXTRACTED_TX = tx
   cache.__FEE_RATE = Math.floor(Number(fee / BigInt(bytes)))
@@ -2121,24 +2125,23 @@ function isFinalized (input) {
 
 function checkFees (psbt, cache, opts) {
   const feeRate = psbt.getFeeRate()
-  const vsize = cache.__EXTRACTED_TX.virtualSize()
+  const vsize = cache.__POLICY_VSIZE
   const satoshis = feeRate * vsize
   if (feeRate >= opts.maximumFeeRate) {
     throw new Error(
       `Warning: You are paying around ${(satoshis / 1e8).toFixed(8)} in ` +
-      `fees, which is ${feeRate} satoshi per byte for a transaction ` +
-      `with a VSize of ${vsize} bytes (segwit counted as 0.25 byte per ` +
-      'byte). Use setMaximumFeeRate method to raise your threshold, or ' +
+      `fees, which is ${feeRate} satoshis per virtual byte for a transaction ` +
+      `with a policy size of ${vsize} vbytes. Use setMaximumFeeRate to raise your threshold, or ` +
       'pass true to the first arg of extractTransaction.'
     )
   }
 }
 
-function getTxCacheValue (key, name, inputs, c) {
+function getTxCacheValue (key, name, inputs, c, blobData) {
   if (!inputs.every(isFinalized)) { throw new Error(`PSBT must be finalized to calculate ${name}`) }
   // Input metadata can change after a previous calculation; revalidate it.
   const tx = c.__TX.clone()
-  inputFinalizeGetAmts(inputs, tx, c, true)
+  inputFinalizeGetAmts(inputs, tx, c, true, blobData)
   if (key === '__FEE_RATE') return c.__FEE_RATE
   else if (key === '__FEE') return c.__FEE
 }
@@ -2150,12 +2153,13 @@ class SPSBT extends bjs.Psbt {
       '__FEE_RATE',
       'fee rate',
       this.data.inputs,
-      this.__CACHE
+      this.__CACHE,
+      this.blobData
     )
   }
 
   getFee () {
-    return getTxCacheValue('__FEE', 'fee', this.data.inputs, this.__CACHE)
+    return getTxCacheValue('__FEE', 'fee', this.data.inputs, this.__CACHE, this.blobData)
   }
 
   extractTransaction (disableFeeCheck, disableFinalize) {
@@ -2169,7 +2173,7 @@ class SPSBT extends bjs.Psbt {
       return c.__EXTRACTED_TX
     }
     const tx = c.__TX.clone()
-    inputFinalizeGetAmts(this.data.inputs, tx, c, !disableFinalize)
+    inputFinalizeGetAmts(this.data.inputs, tx, c, !disableFinalize, this.blobData)
     return tx
   }
 
