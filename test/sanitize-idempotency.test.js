@@ -1,5 +1,5 @@
 const test = require('tape')
-const { utils } = require('..')
+const { SyscoinJSLib, utils } = require('..')
 const { BN } = utils
 
 const NETWORK = utils.syscoinNetworks.mainnet
@@ -51,6 +51,36 @@ test('sanitizeBlockbookUTXOs normalizes raw Blockbook UTXOs', t => {
   t.equal(sanitized.utxos[0].txId, txid('a'), 'maps txid to txId')
   t.ok(BN.isBN(sanitized.utxos[0].value), 'converts value to BN')
   t.equal(sanitized.utxos[0].type, 'BECH32', 'derives the address type')
+  t.end()
+})
+
+test('classifies only Syscoin v2 32-byte payment programs as P2MR', t => {
+  const program = Buffer.alloc(32, 0x42)
+  const payment = utils.bitcoinjs.address.toBech32(program, 2, NETWORK.bech32)
+  const ordinary = utils.bitcoinjs.address.toBech32(program, 1, NETWORK.bech32)
+  const raw = rawUtxo('e')
+  const p2mr = utils.sanitizeBlockbookUTXOs(payment, { utxos: [{ ...raw }] }, NETWORK)
+  t.equal(p2mr.utxos[0].type, 'P2MR')
+  t.equal(utils.sanitizeBlockbookUTXOs(payment, p2mr, NETWORK).utxos[0].type, 'P2MR', 'classification survives repeated sanitization')
+  t.equal(utils.sanitizeBlockbookUTXOs(ordinary, { utxos: [{ ...raw }] }, NETWORK).utxos[0].type, 'BECH32')
+  t.equal(utils.sanitizeBlockbookUTXOs(payment.toUpperCase(), { utxos: [{ ...raw }] }, NETWORK).utxos[0].type, 'P2MR')
+  const bitcoin = utils.bitcoinjs.networks.bitcoin
+  const futureBitcoin = utils.bitcoinjs.address.toBech32(program, 2, bitcoin.bech32)
+  t.equal(utils.sanitizeBlockbookUTXOs(futureBitcoin, { utxos: [{ ...raw }] }, bitcoin).utxos[0].type, 'BECH32')
+  t.end()
+})
+
+test('payment builder quotes the complete P2MR input, recipient and change', async t => {
+  const address = byte => utils.bitcoinjs.address.toBech32(Buffer.alloc(32, byte), 2, NETWORK.bech32)
+  const builder = new SyscoinJSLib(null, null, NETWORK)
+  const input = rawUtxo('e')
+  const { psbt, fee } = await builder.createTransaction(
+    { rbf: true }, address(1), [{ address: address(2), value: new BN(10000) }],
+    new BN(3), address(1), { utxos: [input] }
+  )
+  t.deepEqual(psbt.txOutputs.map(out => out.address), [address(2), address(1)])
+  t.equal(fee.toNumber(), 2137 * 3)
+  t.equal(BigInt(input.value) - psbt.txOutputs.reduce((sum, out) => sum + out.value, 0n), BigInt(fee.toNumber()))
   t.end()
 })
 

@@ -1328,8 +1328,18 @@ function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts,
       // a single list may mix both. Policy below is applied to every entry regardless.
       const txId = utxo.txId !== undefined ? utxo.txId : utxo.txid
       const newUtxo = { type: 'LEGACY', address: utxo.address, txId, path: utxo.path, vout: utxo.vout, value: web3.utils.toBN(utxo.value), locktime: utxo.locktime, confirmations: utxo.confirmations }
-      if (newUtxo.address.startsWith(network.bech32)) {
+      if (newUtxo.address.toLowerCase().startsWith(network.bech32 + '1')) {
         newUtxo.type = 'BECH32'
+        if (network.bech32 === 'sys' || network.bech32 === 'tsys') {
+          try {
+            const decoded = bjs.address.fromBech32(newUtxo.address)
+            if (decoded.prefix === network.bech32 && decoded.version === 2 && decoded.data.length === 32) {
+              newUtxo.type = 'P2MR'
+            }
+          } catch (_) {
+            // Address-to-script conversion reports the invalid address when building the PSBT.
+          }
+        }
       }
       if (utxo.assetInfo) {
         const assetGuid = utxo.assetInfo.assetGuid
