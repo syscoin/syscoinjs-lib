@@ -514,7 +514,7 @@ test('owned submission classifications separate refusal from possible dispatch a
   } catch (error) { t.fail(error) } finally { t.end() }
 })
 
-test('owned PoDA refuses before preparation or POST and unowned serialization retains its existing shape', async t => {
+test('owned PoDA refuses before preparation and ordinary broadcast frames the sidecar for Core', async t => {
   try {
     await offline(async () => {
       const main = new SyscoinJSLib(null, backend, network, {
@@ -523,16 +523,31 @@ test('owned PoDA refuses before preparation or POST and unowned serialization re
           return respond(url, { hex: previous.toHex() })
         }
       })
-      const built = await main.createPoDA({ blobData: '01020304', rbf: true }, legacy.address, new BN(2), source,
+      const blobData = 'd9'.repeat(10000)
+      const options = { blobData, rbf: true }
+      const built = await main.createPoDA(options, legacy.address, new BN(2), source,
         { utxos: funding() })
       const psbt = finalize(built.psbt)
+      t.equal(options.blobData, blobData, 'the caller can reuse its original options')
       const original = psbt.extractTransaction()
+      const expectedRate = Number(psbt.getFee() / BigInt(original.virtualSize() + 100))
+      t.equal(psbt.getFeeRate(), expectedRate)
+      const savedBlob = psbt.blobData
+      psbt.blobData = Buffer.alloc(savedBlob.length, 0xff)
+      t.equal(psbt.getFeeRate(), Number(psbt.getFee() / BigInt(original.virtualSize())), 'uncommitted bytes cannot lower the fee guard')
+      psbt.blobData = savedBlob
       const txid = original.getId()
       const wire = original.clone()
       utils.setPoDA(wire, psbt.blobData)
-      const nakedPayload = bitcoin.script.decompile(wire.outs.at(-1).script)[1]
+      const wirePayload = bitcoin.script.decompile(wire.outs.at(-1).script)[1]
       const framedPayload = syscointx.bufferUtils.serializePoDA({ ...syscointx.getPoDAFromTx(original), blobData: psbt.blobData })
-      t.notEqual(Buffer.from(nakedPayload).toString('hex'), framedPayload.toString('hex'), 'legacy blob bytes omit the vector length')
+      t.equal(Buffer.from(wirePayload).toString('hex'), framedPayload.toString('hex'), 'Core reads a CompactSize-prefixed blob after the hash')
+      const middle = original.clone()
+      middle.outs.reverse()
+      const originalScripts = middle.outs.map(output => Buffer.from(output.script).toString('hex'))
+      utils.setPoDA(middle, psbt.blobData)
+      t.equal(middle.outs[0].script[0], bitcoin.opcodes.OP_RETURN, 'broadcast keeps the commitment at its signed output index')
+      t.equal(Buffer.from(middle.outs[1].script).toString('hex'), originalScripts[1])
       const rawTransaction = wire.toHex()
       let prepares = 0
       let posts = 0
@@ -548,11 +563,12 @@ test('owned PoDA refuses before preparation or POST and unowned serialization re
       globalThis.fetch = async (url, init) => {
         posts++
         t.equal(url, sendUrl)
-        t.equal(init.body, rawTransaction, 'default path still uses its original PoDA serialization')
+        t.equal(init.body, rawTransaction, 'ordinary broadcast carries the framed sidecar')
         return respond(url, { result: txid })
       }
       t.equal(await new SyscoinJSLib(null, backend, network).send(psbt), psbt)
       t.equal(posts, 1)
+      t.equal(psbt.extractTransaction().getId(), txid, 'the broadcast leaves the signed transaction intact')
     })
   } catch (error) { t.fail(error) } finally { t.end() }
 })

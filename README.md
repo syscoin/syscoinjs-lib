@@ -101,6 +101,8 @@ These are some supporting functions used to support the library like working wit
 - [buildEthProof()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L190)
 - [sanitizeBlockbookUTXOs()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L277)
 
+Transaction builders take a BN fee rate in satoshis per virtual byte. PoDA funding includes one additional virtual byte for every complete 100 bytes of sidecar data.
+
 ### Owned Blockbook transaction transport
 
 Hosts can supply `{ fetch, signal }` as the fourth argument to `fetchBackendUTXOS` or `fetchEstimateFee`. Pass the same shape as the fourth argument to `new SyscoinJSLib(null, backendUrl, network, transport)` to bind funding and legacy previous-transaction reads for a read-only PSBT builder. Supply the source and change address as usual. Owned legacy reads verify the previous transaction ID and compare the referenced output's exact value and advertised address script with the funding input. Owned fee estimates require a successful response with a finite positive decimal quote. The transport owns origin verification, redirect refusal, response size limits and deadlines for its reads. Aborting the signal also cancels a pending retry wait.
