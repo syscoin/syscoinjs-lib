@@ -1218,18 +1218,6 @@ function paymentAddressFromCommitment (paymentCommitment, network) {
 
 const paymentFreezeTopic = keccak256(Buffer.from('TokenFreezeP2MR(uint64,address,uint256,bytes32)')).slice(2)
 
-// Core retains the transaction-body digest for the first vault deposit.
-function mintReplayId (bodyHash, firstFreezeIndex, receiptLogIndex) {
-  if (!/^0x[0-9a-f]{64}$/i.test(bodyHash) || !Number.isSafeInteger(firstFreezeIndex) || firstFreezeIndex < 0 ||
-      !Number.isSafeInteger(receiptLogIndex) || receiptLogIndex < firstFreezeIndex || receiptLogIndex > 0xffffffff) {
-    throw new Error('Invalid mint replay identity')
-  }
-  if (receiptLogIndex === firstFreezeIndex) return bodyHash.toLowerCase()
-  const index = Buffer.alloc(4)
-  index.writeUInt32BE(receiptLogIndex)
-  return keccak256(Buffer.concat([Buffer.from('SYS_P2MR_MINT_LOG_V1'), Buffer.from(bodyHash.slice(2), 'hex'), index]))
-}
-
 // Sysgeth types.Header RLP order. Quantities use minimal big-endian bytes.
 // Fixed-width byte strings retain their leading zeroes.
 const headerFields = [
@@ -1279,13 +1267,18 @@ async function buildEthProof (assetOpts) {
   const { VerifyProof, GetProof } = require('eth-proof')
   const { encode } = require('eth-util-lite')
   const { Log } = require('eth-object')
+  const { Transaction } = require('ethers/transaction')
   const ethProof = new GetProof(assetOpts.web3url)
   const web3Provider = new JsonRpcProvider(assetOpts.web3url)
   try {
     const txHash = assetOpts.ethtxid.startsWith('0x') ? assetOpts.ethtxid : `0x${assetOpts.ethtxid}`
     let result = await ethProof.transactionProof(txHash)
     const txObj = await VerifyProof.getTxFromTxProofAt(result.txProof, result.txIndex)
-    if (keccak256(txObj.serialize()) !== txHash.toLowerCase()) throw new Error('Proven transaction hash mismatch')
+    const serialized = txObj.serialize()
+    if (keccak256(serialized) !== txHash.toLowerCase()) throw new Error('Proven transaction hash mismatch')
+    const transaction = Transaction.from('0x' + serialized.toString('hex'))
+    if (transaction.to?.toLowerCase() !== VaultManager.toLowerCase()) throw new Error('Proven transaction must call the vault directly')
+    if (![0, 1, 2].includes(transaction.type)) throw new Error('Unsupported vault transaction type')
     const txvalue = txObj.hex.substring(2) // Core expects the transaction payload without its type prefix
     let destinationaddress
     let paymentCommitment
@@ -1322,31 +1315,22 @@ async function buildEthProof (assetOpts) {
     const receiptparentnodes = encode(result.receiptProof).toString('hex')
     const receiptvalue = txReceipt.hex.substring(2) // remove hex prefix
     const expected = assetOpts.expectedPayment
-    const requestedIndex = assetOpts.receiptLogIndex
-    if (requestedIndex !== undefined && (!Number.isSafeInteger(requestedIndex) || requestedIndex < 0 || requestedIndex >= txReceipt.setOfLogs.length)) {
-      throw new Error('Invalid freeze event index')
-    }
-    let firstFreezeIndex
-    let selectedIndex
     let amount
     let assetguid
-    for (let i = 0; i < txReceipt.setOfLogs.length; i++) {
-      const log = Log.fromRaw(txReceipt.setOfLogs[i]).toObject()
+    for (const rawLog of txReceipt.setOfLogs) {
+      const log = Log.fromRaw(rawLog).toObject()
       const topic = log.topics?.[0]?.toString('hex').toLowerCase()
       if (log.address.toLowerCase() !== VaultManager.toLowerCase() ||
           (topic !== paymentFreezeTopic && topic !== tokenFreezeFunction)) continue
-      if (firstFreezeIndex === undefined) firstFreezeIndex = i
-      if (requestedIndex !== undefined && i !== requestedIndex) continue
       if (log.topics.length !== 3) throw new Error('Invalid vault freeze topics')
       const guid = web3.utils.hexToNumberString('0x' + log.topics[1].toString('hex'))
       if (topic === tokenFreezeFunction) {
-        if (expected || i !== firstFreezeIndex) continue
+        if (expected) throw new Error('Proven payment does not match the transfer')
         if (txReceipt.setOfLogs.length > 10) throw new Error('Legacy mint receipt exceeds ten logs')
         const decoded = web3.eth.abi.decodeParameters(['uint', 'string'], log.data)
         amount = decoded[0].toString()
         destinationaddress = decoded[1].trim()
         assetguid = guid
-        selectedIndex = i
         break
       }
       if (!/^0x[0-9a-f]{128}$/i.test(log.data)) throw new Error('Invalid vault payment data')
@@ -1357,19 +1341,18 @@ async function buildEthProof (assetOpts) {
       const destination = paymentAddressFromCommitment(commitment, assetOpts.network)
       const payer = '0x' + log.topics[2].toString('hex').slice(-40)
       if (expected && (commitment !== expected.commitment || destination !== expected.destination ||
-          decoded[0].toString() !== expected.amount || guid !== expected.assetGuid || payer !== expected.freezer?.toLowerCase())) continue
-      if (selectedIndex !== undefined) throw new Error('Multiple matching vault payments; specify the receipt log index')
-      selectedIndex = i
+          decoded[0].toString() !== expected.amount || guid !== expected.assetGuid || payer !== expected.freezer?.toLowerCase())) {
+        throw new Error('Proven payment does not match the transfer')
+      }
       paymentCommitment = commitment
       destinationaddress = destination
       assetguid = guid
       amount = decoded[0].toString()
-      if (requestedIndex !== undefined || !expected) break
+      break
     }
-    if (selectedIndex === undefined) throw new Error('Proven payment does not match the transfer')
-    const bodyHash = keccak256(Buffer.from(txvalue, 'hex'))
-    const ethtxid = mintReplayId(bodyHash, firstFreezeIndex, selectedIndex).slice(2)
-    return { ethtxid, receiptLogIndex: selectedIndex, blockhash, assetguid, paymentCommitment, destinationaddress, amount, txvalue, txroot, txparentnodes, txpath, blocknumber, receiptvalue, receiptroot, receiptparentnodes }
+    if (amount === undefined) throw new Error('Proven payment does not match the transfer')
+    const ethtxid = keccak256(Buffer.from(txvalue, 'hex')).slice(2)
+    return { ethtxid, blockhash, assetguid, paymentCommitment, destinationaddress, amount, txvalue, txroot, txparentnodes, txpath, blocknumber, receiptvalue, receiptroot, receiptparentnodes }
   } catch (e) {
     console.log('Exception: ' + e.message)
     return e
@@ -2262,7 +2245,6 @@ module.exports = {
   fetchEstimateFee,
   sendRawTransaction,
   buildEthProof,
-  mintReplayId,
   paymentAddressFromCommitment,
   signWithWIF,
   signWithKeyPair,

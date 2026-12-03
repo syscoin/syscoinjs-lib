@@ -130,15 +130,22 @@ test('buildEthProof decodes the manager commitment receipt and derives the mint 
     const load = Module._load
     const { AbiCoder } = require('ethers/abi')
     const { id } = require('ethers/hash')
-    const { Header, Log } = require('eth-object')
+    const { Header, Log, Transaction } = require('eth-object')
     const { encodeRlp } = require('ethers/utils')
     const { keccak256 } = require('ethers/crypto')
     const root = Buffer.alloc(32, 5)
     const hash = '0x' + root.toString('hex')
+    const manager = '0x28bD37C0926575f2568ea8f297c0745EF16174Ab'
+    const makeTransaction = (type, to) => Transaction.fromRpc({
+      type, to, chainId: '0x39', nonce: '0x0', gas: '0x7400', gasPrice: '0x2',
+      maxFeePerGas: '0x2', maxPriorityFeePerGas: '0x1', input: '0x', value: '0x1',
+      accessList: [], v: type === '0x0' ? '0x95' : '0x0', r: '0x1', s: '0x1'
+    })
+    let provenTx = makeTransaction('0x2', manager)
     const block = { parentHash: hash, sha3Uncles: hash, miner: '0x' + '00'.repeat(20), stateRoot: hash,
       transactionsRoot: hash, receiptsRoot: hash, logsBloom: '0x' + '00'.repeat(256), difficulty: '0x0',
       number: '0x7', gasLimit: '0x1000', gasUsed: '0x1', timestamp: '0x2', extraData: '0x',
-      mixHash: hash, nonce: '0x' + '00'.repeat(8), transactions: [keccak256('0x11')] }
+      mixHash: hash, nonce: '0x' + '00'.repeat(8), transactions: [keccak256(provenTx.serialize())] }
     const base = Header.fromRpc(block).raw.map(b => '0x' + b.toString('hex'))
     let receiptIndex = 0
     let wrongReceiptHeader = false
@@ -146,7 +153,7 @@ test('buildEthProof decodes the manager commitment receipt and derives the mint 
     const destination = 'bcrt1z5dvzzgykc49xhtu3hwvqmra5gp7qxq645gzl64fvg2urrf73v2tqn9pwue'
     const freezer = '0x' + '23'.repeat(20)
     const abi = AbiCoder.defaultAbiCoder()
-    const log = Log.fromRpc({ address: '0x28bD37C0926575f2568ea8f297c0745EF16174Ab',
+    const log = Log.fromRpc({ address: manager,
       topics: [id('TokenFreezeP2MR(uint64,address,uint256,bytes32)'), abi.encode(['uint64'], [77]),
         abi.encode(['address'], [freezer])],
       data: abi.encode(['uint256', 'bytes32'], [100000000, '0x' + commitment]) }).raw
@@ -155,7 +162,7 @@ test('buildEthProof decodes the manager commitment receipt and derives the mint 
     const proof = { txProof: [root], receiptProof: [root], txIndex: 0 }
     const replacements = {
       'eth-proof': {
-        VerifyProof: { getTxFromTxProofAt: () => ({ hex: '0x11', serialize: () => Buffer.from([0x11]) }),
+        VerifyProof: { getTxFromTxProofAt: () => provenTx,
           getReceiptFromReceiptProofAt: () => ({ hex: '0x22', postTransactionState: Buffer.from([1]), setOfLogs: logs }),
           getRootFromProof: () => root },
         GetProof: class {
@@ -191,19 +198,19 @@ test('buildEthProof decodes the manager commitment receipt and derives the mint 
         assert.equal(result.amount, '100000000')
         assert.equal(result.assetguid, '77')
       }
-      logs = [appLog, log, ...Array(10).fill(appLog), log]
-      assert.match((await utils.buildEthProof(options)).message, /Multiple matching/)
-      const first = await utils.buildEthProof({ ...options, receiptLogIndex: 1 })
-      const second = await utils.buildEthProof({ ...options, receiptLogIndex: 12 })
-      assert.equal(first.ethtxid, keccak256('0x11').slice(2))
-      assert.equal(second.ethtxid, utils.mintReplayId(keccak256('0x11'), 1, 12).slice(2))
-      assert.equal(second.receiptLogIndex, 12)
-      assert.match((await utils.buildEthProof({ ...options, receiptLogIndex: 5 })).message, /does not match/)
-      assert.match((await utils.buildEthProof({ ...options, receiptLogIndex: 13 })).message, /Invalid freeze event index/)
-      const body = '0x373b719c17361107929c181c26f6ddc583b7fb5c32ab6e92ebc4ee735b519e6d'
-      assert.equal(utils.mintReplayId(body, 1, 1), body)
-      assert.equal(utils.mintReplayId(body, 1, 11), '0xe5d150f01a3567c5ad5ba34a6d87223eb84c11812b57c010c5dac4d7a26447be')
-      assert.equal(utils.mintReplayId(body, 1, 12), '0x12c774f6f7e13cc4c7a9bc097cef0f0504b6b8125bb58d709c9426429f2fa69e')
+      logs = [...Array(11).fill(appLog), log]
+      for (const type of ['0x0', '0x1', '0x2']) {
+        provenTx = makeTransaction(type, manager)
+        block.transactions[0] = options.ethtxid = keccak256(provenTx.serialize())
+        assert.equal((await utils.buildEthProof(options)).ethtxid, keccak256(provenTx.hex).slice(2))
+      }
+      for (const to of [freezer, null]) {
+        provenTx = makeTransaction('0x2', to)
+        block.transactions[0] = options.ethtxid = keccak256(provenTx.serialize())
+        assert.match((await utils.buildEthProof(options)).message, /must call the vault directly/)
+      }
+      provenTx = makeTransaction('0x2', manager)
+      block.transactions[0] = options.ethtxid = keccak256(provenTx.serialize())
       logs = [log]
       wrongReceiptHeader = true
       assert.match((await utils.buildEthProof(options)).message, /Proof header mismatch/)
