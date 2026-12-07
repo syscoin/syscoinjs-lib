@@ -70,6 +70,21 @@ test('classifies only Syscoin v2 32-byte payment programs as P2MR', t => {
   t.end()
 })
 
+test('bcrt fee classification uses the selected genesis and witness program', t => {
+  const bitcoin = utils.bitcoinjs.networks.regtest
+  const syscoin = { ...bitcoin, hashGenesisBlock: '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194' }
+  const classify = (network, version, bytes) => {
+    const address = utils.bitcoinjs.address.toBech32(Buffer.alloc(bytes, 1), version, 'bcrt')
+    return utils.sanitizeBlockbookUTXOs(address, { utxos: [rawUtxo('d')] }, network).utxos[0].type
+  }
+  t.equal(classify(syscoin, 2, 32), 'P2MR')
+  t.equal(classify(bitcoin, 2, 32), 'BECH32')
+  t.equal(classify({ ...bitcoin, hashGenesisBlock: '00'.repeat(32) }, 2, 32), 'BECH32')
+  t.equal(classify(syscoin, 2, 20), 'BECH32')
+  t.equal(classify(syscoin, 1, 32), 'BECH32')
+  t.end()
+})
+
 test('payment builder quotes the complete P2MR input, recipient and change', async t => {
   const address = byte => utils.bitcoinjs.address.toBech32(Buffer.alloc(32, byte), 2, NETWORK.bech32)
   const builder = new SyscoinJSLib(null, null, NETWORK)
