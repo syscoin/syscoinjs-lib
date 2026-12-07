@@ -113,6 +113,12 @@ test('known regtest SHRINCS payments quote the stateless witness only for the se
   t.equal((await quote(owned, owned)).fee.toNumber(), 1622 * 3)
   t.equal((await quote(undefined, owned)).fee.toNumber(), 2137 * 3)
   t.equal((await quote(other, owned)).fee.toNumber(), 2137 * 3)
+  const child = address(3)
+  const set = { regtestShrincsPaymentAddresses: [owned, child] }
+  const rows = { utxos: [owned, child, other].map((addr, i) => ({ ...rawUtxo(String(i + 1)), address: addr })) }
+  t.deepEqual(utils.sanitizeBlockbookUTXOs(null, rows, network, set).utxos.map(u => u.type),
+    ['P2MR_SHRINCS_STATELESS', 'P2MR_SHRINCS_STATELESS', 'P2MR'])
+  t.throws(() => utils.sanitizeBlockbookUTXOs(null, rows, network, { regtestShrincsPaymentAddresses: [owned, 'bad'] }))
   const options = { regtestShrincsPaymentAddress: owned }
   const raw = { ...rawUtxo('b'), type: 'P2MR_SHRINCS_STATELESS' }
   const twice = utils.sanitizeBlockbookUTXOs(owned, { utxos: [raw] }, network, options)

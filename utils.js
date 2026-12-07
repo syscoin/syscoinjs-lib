@@ -1376,6 +1376,15 @@ function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts,
   // Bitcoin and Syscoin regtest share bcrt and base58 versions.
   const syscoinRegtest = network.bech32 === 'bcrt' && network.hashGenesisBlock === '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'
   const syscoinP2MR = syscoinRegtest || network.bech32 === 'sys' || network.bech32 === 'tsys'
+  const ownedShrincs = new Set()
+  if (syscoinRegtest && Array.isArray(txOpts.regtestShrincsPaymentAddresses)) {
+    if (txOpts.regtestShrincsPaymentAddresses.length > 5120) throw new Error('SHRINCS payment window too large')
+    for (const address of txOpts.regtestShrincsPaymentAddresses) {
+      const decoded = bjs.address.fromBech32(address)
+      if (decoded.prefix !== network.bech32 || decoded.version !== 2 || decoded.data.length !== 32) throw new Error('Invalid SHRINCS payment address')
+      ownedShrincs.add(address)
+    }
+  }
   const sanitizedUtxos = { utxos: [], assets: new Map() }
   // An already-sanitized object always carries an assets Map, empty or not, so a
   // Map must not be read as a legacy top-level assets collection. Raw modern
@@ -1426,8 +1435,8 @@ function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts,
           try {
             const decoded = bjs.address.fromBech32(newUtxo.address)
             if (decoded.prefix === network.bech32 && decoded.version === 2 && decoded.data.length === 32) {
-              // A v2 program hides its leaf. Only the wallet's selected regtest address identifies a SHRINCS input.
-              newUtxo.type = syscoinRegtest && txOpts.regtestShrincsPaymentAddress === newUtxo.address
+              // A v2 program hides its leaf. Only a wallet-owned address identifies its signing profile.
+              newUtxo.type = syscoinRegtest && (txOpts.regtestShrincsPaymentAddress === newUtxo.address || ownedShrincs.has(newUtxo.address))
                 ? 'P2MR_SHRINCS_STATELESS'
                 : 'P2MR'
             }
