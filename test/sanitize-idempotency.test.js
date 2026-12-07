@@ -99,6 +99,29 @@ test('payment builder quotes the complete P2MR input, recipient and change', asy
   t.end()
 })
 
+test('known regtest SHRINCS payments quote the stateless witness only for the selected account', async t => {
+  const genesis = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'
+  const network = { ...utils.bitcoinjs.networks.regtest, hashGenesisBlock: genesis }
+  const address = byte => utils.bitcoinjs.address.toBech32(Buffer.alloc(32, byte), 2, 'bcrt')
+  const owned = address(1)
+  const other = address(2)
+  const quote = async (regtestShrincsPaymentAddress, fundingAddress) => {
+    const builder = new SyscoinJSLib(null, null, network)
+    return builder.createTransaction({ rbf: true, regtestShrincsPaymentAddress }, owned,
+      [{ address: other, value: new BN(10000) }], new BN(3), fundingAddress, { utxos: [rawUtxo('e')] })
+  }
+  t.equal((await quote(owned, owned)).fee.toNumber(), 1622 * 3)
+  t.equal((await quote(undefined, owned)).fee.toNumber(), 2137 * 3)
+  t.equal((await quote(other, owned)).fee.toNumber(), 2137 * 3)
+  const options = { regtestShrincsPaymentAddress: owned }
+  const raw = { ...rawUtxo('b'), type: 'P2MR_SHRINCS_STATELESS' }
+  const twice = utils.sanitizeBlockbookUTXOs(owned, { utxos: [raw] }, network, options)
+  t.equal(twice.utxos[0].type, 'P2MR_SHRINCS_STATELESS')
+  t.equal(utils.sanitizeBlockbookUTXOs(owned, twice, network).utxos[0].type, 'P2MR')
+  t.equal(utils.sanitizeBlockbookUTXOs(owned, twice, { ...network, hashGenesisBlock: '00'.repeat(32) }, options).utxos[0].type, 'BECH32')
+  t.end()
+})
+
 test('sanitizeBlockbookUTXOs is idempotent for already-sanitized UTXOs', t => {
   const once = sanitize({ utxos: [rawUtxo('a')] })
   const twice = reSanitize(once)

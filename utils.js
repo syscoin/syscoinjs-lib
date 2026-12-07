@@ -1374,8 +1374,8 @@ function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts,
     txOpts = { rbf: false }
   }
   // Bitcoin and Syscoin regtest share bcrt and base58 versions.
-  const syscoinP2MR = network.bech32 === 'sys' || network.bech32 === 'tsys' ||
-    (network.bech32 === 'bcrt' && network.hashGenesisBlock === '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194')
+  const syscoinRegtest = network.bech32 === 'bcrt' && network.hashGenesisBlock === '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'
+  const syscoinP2MR = syscoinRegtest || network.bech32 === 'sys' || network.bech32 === 'tsys'
   const sanitizedUtxos = { utxos: [], assets: new Map() }
   // An already-sanitized object always carries an assets Map, empty or not, so a
   // Map must not be read as a legacy top-level assets collection. Raw modern
@@ -1426,7 +1426,10 @@ function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts,
           try {
             const decoded = bjs.address.fromBech32(newUtxo.address)
             if (decoded.prefix === network.bech32 && decoded.version === 2 && decoded.data.length === 32) {
-              newUtxo.type = 'P2MR'
+              // A v2 program hides its leaf. Only the wallet's selected regtest address identifies a SHRINCS input.
+              newUtxo.type = syscoinRegtest && txOpts.regtestShrincsPaymentAddress === newUtxo.address
+                ? 'P2MR_SHRINCS_STATELESS'
+                : 'P2MR'
             }
           } catch (_) {
             // Address-to-script conversion reports the invalid address when building the PSBT.

@@ -60,7 +60,7 @@
     "eth-object": "https://github.com/syscoin/eth-object.git",
     "eth-proof": "^2.1.6",
     "ethers": "^6.17.0",
-    "syscointx-js": "git+https://github.com/syscoin/syscointx-js.git#b6bdf6b2a007e31d9a620b6d05ebe887217d1501",
+    "syscointx-js": "git+https://github.com/syscoin/syscointx-js.git#5425f0c0d134b64cbc93c90254f3019cd6301997",
     "varuint-bitcoin": "^2.0.0"
   }
 }
