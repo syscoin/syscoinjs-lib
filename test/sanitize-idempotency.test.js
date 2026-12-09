@@ -128,6 +128,31 @@ test('known regtest SHRINCS payments quote the stateless witness only for the se
   t.end()
 })
 
+test('active SHRINCS fee templates follow the exact selected Syscoin network, tip and owned address', t => {
+  const profiles = [
+    ['sys', 'main', '0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab'],
+    ['tsys', 'test', '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222'],
+    ['bcrt', 'regtest', '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194']
+  ]
+  for (const [bech32, chain, genesisHash] of profiles) {
+    const network = { ...NETWORK, bech32, hashGenesisBlock: genesisHash }
+    const own = utils.bitcoinjs.address.toBech32(Buffer.alloc(32, 1), 2, bech32)
+    const other = utils.bitcoinjs.address.toBech32(Buffer.alloc(32, 2), 2, bech32)
+    const p2mr = { genesisHash, nextBlockHeight: 20, preparationActive: true, shrincsPaymentActive: true, paymentSignatureSuite: 'shrincs-sha256-v1' }
+    const status = { backend: { chain, blocks: 19, p2mr } }
+    const rows = () => ({ utxos: [own, other].map((address, i) => ({ ...rawUtxo(String(i + 1)), address })) })
+    const classify = (current, addresses = [own], selected = network) => utils.sanitizeBlockbookUTXOs(null, rows(), selected, { shrincsPayment: { status: current, addresses } }).utxos.map(u => u.type)
+    t.deepEqual(classify(status), ['P2MR_SHRINCS_STATELESS', 'P2MR'], chain)
+    t.throws(() => classify({ ...status.backend, blocks: 20 }), /mismatched/)
+    t.throws(() => classify({ ...status.backend, p2mr: { ...p2mr, paymentSignatureSuite: 'unknown' } }), /mismatched/)
+    t.throws(() => classify({ ...status.backend, p2mr: { ...p2mr, shrincsPaymentActive: false } }), /mismatched/)
+    t.throws(() => classify({ ...status.backend, p2mr: { ...p2mr, genesisHash: '00'.repeat(32) } }), /mismatched/)
+    t.throws(() => classify(status, ['malformed']))
+    t.throws(() => classify(status, [own], { ...network, hashGenesisBlock: '00'.repeat(32) }), /mismatched/)
+  }
+  t.end()
+})
+
 test('sanitizeBlockbookUTXOs is idempotent for already-sanitized UTXOs', t => {
   const once = sanitize({ utxos: [rawUtxo('a')] })
   const twice = reSanitize(once)

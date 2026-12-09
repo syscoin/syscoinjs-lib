@@ -1202,6 +1202,23 @@ const genesisByPrefix = {
   bcrt: '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'
 }
 
+// The caller must obtain this status from its trusted, selected Core or Blockbook endpoint.
+// This only selects a fee template for explicitly owned addresses; it is not spending authorization.
+function shrincsPaymentSuiteActive (network, status) {
+  const backend = status?.backend ?? status
+  const hrp = network?.bech32
+  const genesis = genesisByPrefix[hrp]
+  const chain = ({ sys: 'main', tsys: 'test', bcrt: 'regtest' })[hrp]
+  const rules = backend?.p2mr
+  return !!(genesis && chain && backend?.chain === chain &&
+    (!network.hashGenesisBlock || network.hashGenesisBlock === genesis) &&
+    (hrp !== 'bcrt' || network.hashGenesisBlock === genesis) &&
+    Number.isSafeInteger(backend.blocks) && backend.blocks >= 0 && backend.blocks < Number.MAX_SAFE_INTEGER &&
+    rules?.nextBlockHeight === backend.blocks + 1 && rules.genesisHash === genesis &&
+    rules.preparationActive === true && rules.shrincsPaymentActive === true &&
+    rules.paymentSignatureSuite === 'shrincs-sha256-v1')
+}
+
 function paymentAddressFromCommitment (paymentCommitment, network) {
   const genesis = genesisByPrefix[network?.bech32]
   if (!genesis || typeof paymentCommitment !== 'string' || !/^[0-9a-f]{64}$/.test(paymentCommitment) || /^0+$/.test(paymentCommitment)) {
@@ -1377,9 +1394,19 @@ function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts,
   const syscoinRegtest = network.bech32 === 'bcrt' && network.hashGenesisBlock === '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'
   const syscoinP2MR = syscoinRegtest || network.bech32 === 'sys' || network.bech32 === 'tsys'
   const ownedShrincs = new Set()
-  if (syscoinRegtest && Array.isArray(txOpts.regtestShrincsPaymentAddresses)) {
-    if (txOpts.regtestShrincsPaymentAddresses.length > 5120) throw new Error('SHRINCS payment window too large')
-    for (const address of txOpts.regtestShrincsPaymentAddresses) {
+  const scoped = txOpts.shrincsPayment
+  const releaseActive = scoped !== undefined && shrincsPaymentSuiteActive(network, scoped?.status)
+  let shrincsAddresses
+  if (scoped !== undefined) {
+    if (!releaseActive || !Array.isArray(scoped.addresses)) throw new Error('Inactive or mismatched SHRINCS payment profile')
+    shrincsAddresses = scoped.addresses
+  } else if (syscoinRegtest) {
+    // Compatibility for callers pinned to the pre-release test API. Never authorizes a public network.
+    shrincsAddresses = Array.isArray(txOpts.regtestShrincsPaymentAddresses) ? txOpts.regtestShrincsPaymentAddresses : []
+  }
+  if (shrincsAddresses) {
+    if (shrincsAddresses.length > 5120) throw new Error('SHRINCS payment window too large')
+    for (const address of shrincsAddresses) {
       const decoded = bjs.address.fromBech32(address)
       if (decoded.prefix !== network.bech32 || decoded.version !== 2 || decoded.data.length !== 32) throw new Error('Invalid SHRINCS payment address')
       ownedShrincs.add(address)
@@ -1436,7 +1463,7 @@ function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts,
             const decoded = bjs.address.fromBech32(newUtxo.address)
             if (decoded.prefix === network.bech32 && decoded.version === 2 && decoded.data.length === 32) {
               // A v2 program hides its leaf. Only a wallet-owned address identifies its signing profile.
-              newUtxo.type = syscoinRegtest && (txOpts.regtestShrincsPaymentAddress === newUtxo.address || ownedShrincs.has(newUtxo.address))
+              newUtxo.type = ownedShrincs.has(newUtxo.address) || (scoped === undefined && syscoinRegtest && txOpts.regtestShrincsPaymentAddress === newUtxo.address)
                 ? 'P2MR_SHRINCS_STATELESS'
                 : 'P2MR'
             }
@@ -2261,6 +2288,7 @@ module.exports = {
   sendRawTransaction,
   buildEthProof,
   paymentAddressFromCommitment,
+  shrincsPaymentSuiteActive,
   signWithWIF,
   signWithKeyPair,
   setTaprootMetadata,
