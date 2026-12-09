@@ -1196,6 +1196,85 @@ async function signWithWIF (psbt, wif, network) {
     return await signPSBTWithWIF(psbt, wif, network)
   }
 }
+const genesisByPrefix = {
+  sys: '0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab',
+  tsys: '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222',
+  bcrt: '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'
+}
+
+// The caller must obtain this status from its trusted, selected Core or Blockbook endpoint.
+// This only selects a fee template for explicitly owned addresses; it is not spending authorization.
+function shrincsPaymentSuiteActive (network, status) {
+  const backend = status?.backend ?? status
+  const hrp = network?.bech32
+  const genesis = genesisByPrefix[hrp]
+  const chain = ({ sys: 'main', tsys: 'test', bcrt: 'regtest' })[hrp]
+  const rules = backend?.p2mr
+  return !!(genesis && chain && backend?.chain === chain &&
+    (!network.hashGenesisBlock || network.hashGenesisBlock === genesis) &&
+    (hrp !== 'bcrt' || network.hashGenesisBlock === genesis) &&
+    Number.isSafeInteger(backend.blocks) && backend.blocks >= 0 && backend.blocks < Number.MAX_SAFE_INTEGER &&
+    rules?.nextBlockHeight === backend.blocks + 1 && rules.genesisHash === genesis &&
+    rules.preparationActive === true && rules.shrincsPaymentActive === true &&
+    rules.paymentSignatureSuite === 'shrincs-sha256-v1')
+}
+
+function paymentAddressFromCommitment (paymentCommitment, network) {
+  const genesis = genesisByPrefix[network?.bech32]
+  if (!genesis || typeof paymentCommitment !== 'string' || !/^[0-9a-f]{64}$/.test(paymentCommitment) || /^0+$/.test(paymentCommitment)) {
+    throw new Error('Invalid Syscoin payment commitment or network')
+  }
+  const leaf = Buffer.from(bjs.crypto.taggedHash('TapLeaf', Buffer.concat([
+    Buffer.from([0xc2, 68, 0x53, 32]), Buffer.from(genesis, 'hex').reverse(),
+    Buffer.from([32]), Buffer.from(paymentCommitment, 'hex'), Buffer.from([0xac])
+  ])))
+  const sibling = Buffer.from(bjs.crypto.taggedHash('TapLeaf', Buffer.from([0xc0, 1, 0x6a])))
+  const branch = bjs.crypto.taggedHash('TapBranch', Buffer.concat([leaf, sibling].sort(Buffer.compare)))
+  return bjs.address.toBech32(branch, 2, network.bech32)
+}
+
+const paymentFreezeTopic = keccak256(Buffer.from('TokenFreezeP2MR(uint64,address,uint256,bytes32)')).slice(2)
+
+// Sysgeth types.Header RLP order. Quantities use minimal big-endian bytes.
+// Fixed-width byte strings retain their leading zeroes.
+const headerFields = [
+  ['parentHash', 32], ['sha3Uncles', 32], ['miner', 20], ['stateRoot', 32],
+  ['transactionsRoot', 32], ['receiptsRoot', 32], ['logsBloom', 256],
+  ['difficulty'], ['number'], ['gasLimit'], ['gasUsed'], ['timestamp'],
+  ['extraData', null], ['mixHash', 32], ['nonce', 8], ['baseFeePerGas'],
+  ['withdrawalsRoot', 32], ['blobGasUsed'], ['excessBlobGas'],
+  ['parentBeaconBlockRoot', 32], ['requestsHash', 32]
+]
+
+function rpcHeaderBytes (block) {
+  let length = headerFields.length
+  while (length > 15 && block[headerFields[length - 1][0]] == null) length--
+  return headerFields.slice(0, length).map(([name, width], index) => {
+    const value = block[name]
+    if (value == null && index >= 15) return Buffer.alloc(0)
+    if (typeof value !== 'string') throw new Error('Missing header field: ' + name)
+    if (width === undefined) {
+      if (!/^0x(?:0|[1-9a-f][0-9a-f]*)$/i.test(value)) throw new Error('Invalid header quantity: ' + name)
+      if (value === '0x0') return Buffer.alloc(0)
+      const digits = value.slice(2)
+      return Buffer.from(digits.padStart(digits.length + digits.length % 2, '0'), 'hex')
+    }
+    if (!/^0x(?:[0-9a-f]{2})*$/i.test(value) || (width !== null && value.length !== 2 + 2 * width)) {
+      throw new Error('Invalid header bytes: ' + name)
+    }
+    return Buffer.from(value.slice(2), 'hex')
+  })
+}
+
+function checkProofHeader (proofHeader, canonicalHeader, minimumLength) {
+  // eth-object retains fields through London. Check every retained field;
+  // the canonical hash below commits to all RPC header fields.
+  if (proofHeader.length < minimumLength || proofHeader.length > canonicalHeader.length ||
+      !proofHeader.every((field, i) => Buffer.from(field).equals(canonicalHeader[i]))) {
+    throw new Error('Proof header mismatch')
+  }
+}
+
 /* buildEthProof
 Purpose: Build Ethereum SPV proof using eth-proof library
 Param assetOpts: Required. Object containing web3url and ethtxid fields populated
@@ -1205,14 +1284,21 @@ async function buildEthProof (assetOpts) {
   const { VerifyProof, GetProof } = require('eth-proof')
   const { encode } = require('eth-util-lite')
   const { Log } = require('eth-object')
+  const { Transaction } = require('ethers/transaction')
   const ethProof = new GetProof(assetOpts.web3url)
   const web3Provider = new JsonRpcProvider(assetOpts.web3url)
   try {
     const txHash = assetOpts.ethtxid.startsWith('0x') ? assetOpts.ethtxid : `0x${assetOpts.ethtxid}`
     let result = await ethProof.transactionProof(txHash)
     const txObj = await VerifyProof.getTxFromTxProofAt(result.txProof, result.txIndex)
-    const txvalue = txObj.hex.substring(2) // remove hex prefix
+    const serialized = txObj.serialize()
+    if (keccak256(serialized) !== txHash.toLowerCase()) throw new Error('Proven transaction hash mismatch')
+    const transaction = Transaction.from('0x' + serialized.toString('hex'))
+    if (transaction.to?.toLowerCase() !== VaultManager.toLowerCase()) throw new Error('Proven transaction must call the vault directly')
+    if (![0, 1, 2].includes(transaction.type)) throw new Error('Unsupported vault transaction type')
+    const txvalue = txObj.hex.substring(2) // Core expects the transaction payload without its type prefix
     let destinationaddress
+    let paymentCommitment
     const txroot = result.header[4].toString('hex')
     const txRootFromProof = VerifyProof.getRootFromProof(result.txProof)
     if (txroot !== txRootFromProof.toString('hex')) {
@@ -1220,50 +1306,70 @@ async function buildEthProof (assetOpts) {
     }
     const txparentnodes = encode(result.txProof).toString('hex')
     const txpath = encode(result.txIndex).toString('hex')
-    const blocknumber = parseInt(result.header[8].toString('hex'), 16)
-    const block = await web3Provider.getBlock(blocknumber)
-    const blockhash = block.hash.substring(2) // remove hex prefix
-    const receiptroot = result.header[5].toString('hex')
+    const height = BigInt('0x' + (result.header[8].toString('hex') || '0'))
+    if (height > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Invalid proof block number')
+    const blocknumber = Number(height)
+    const block = await web3Provider.send('eth_getBlockByNumber', ['0x' + height.toString(16), false])
+    if (!block || !/^0x[0-9a-f]{64}$/i.test(block.hash)) throw new Error('Invalid RPC block')
+    const canonicalHeader = rpcHeaderBytes(block)
+    checkProofHeader(result.header, canonicalHeader, block.baseFeePerGas == null ? 15 : 16)
+    const blockhash = keccak256(encode(canonicalHeader)).slice(2)
+    if (blockhash !== block.hash.slice(2).toLowerCase()) throw new Error('BlockHash mismatch')
+    const txIndex = Number(result.txIndex)
+    if (!Number.isSafeInteger(txIndex) || txIndex < 0 || block.transactions?.[txIndex]?.toLowerCase() !== txHash.toLowerCase()) {
+      throw new Error('Transaction index mismatch')
+    }
+    const receiptroot = canonicalHeader[5].toString('hex')
     result = await ethProof.receiptProof(txHash)
+    checkProofHeader(result.header, canonicalHeader, block.baseFeePerGas == null ? 15 : 16)
+    if (Number(result.txIndex) !== txIndex) throw new Error('Receipt index mismatch')
     const txReceipt = await VerifyProof.getReceiptFromReceiptProofAt(result.receiptProof, result.txIndex)
+    if (!Buffer.from(txReceipt.postTransactionState).equals(Buffer.from([1]))) throw new Error('Proven transaction did not succeed')
     const receiptRootFromProof = VerifyProof.getRootFromProof(result.receiptProof)
     if (receiptroot !== receiptRootFromProof.toString('hex')) {
       throw new Error('ReceiptRoot mismatch')
     }
     const receiptparentnodes = encode(result.receiptProof).toString('hex')
-    const blockHashFromHeader = VerifyProof.getBlockHashFromHeader(result.header)
-    if (blockhash !== blockHashFromHeader.toString('hex')) {
-      throw new Error('BlockHash mismatch')
-    }
     const receiptvalue = txReceipt.hex.substring(2) // remove hex prefix
-    let amount = new web3.utils.BN(0)
+    const expected = assetOpts.expectedPayment
+    let amount
     let assetguid
-    for (let i = 0; i < txReceipt.setOfLogs.length; i++) {
-      const log = Log.fromRaw(txReceipt.setOfLogs[i]).toObject()
-
-      if (!log.topics || log.topics.length !== 3) {
-        continue
-      }
-
-      if (
-        log.topics[0].toString('hex').toLowerCase() === tokenFreezeFunction.toLowerCase() &&
-        log.address.toLowerCase() === VaultManager.toLowerCase()
-      ) {
-        // Decode indexed parameters from topics
-        assetguid = web3.utils.hexToNumberString('0x' + log.topics[1].toString('hex'))
-        // Decode non-indexed parameters from data
-        const paramResults = web3.eth.abi.decodeParameters(
-          ['uint', 'string'],
-          log.data
-        )
-        amount = web3.utils.toBN(paramResults[0]).toString()
-        destinationaddress = paramResults[1].trim()
+    for (const rawLog of txReceipt.setOfLogs) {
+      const log = Log.fromRaw(rawLog).toObject()
+      const topic = log.topics?.[0]?.toString('hex').toLowerCase()
+      if (log.address.toLowerCase() !== VaultManager.toLowerCase() ||
+          (topic !== paymentFreezeTopic && topic !== tokenFreezeFunction)) continue
+      if (log.topics.length !== 3) throw new Error('Invalid vault freeze topics')
+      const guid = web3.utils.hexToNumberString('0x' + log.topics[1].toString('hex'))
+      if (topic === tokenFreezeFunction) {
+        if (expected) throw new Error('Proven payment does not match the transfer')
+        if (txReceipt.setOfLogs.length > 10) throw new Error('Legacy mint receipt exceeds ten logs')
+        const decoded = web3.eth.abi.decodeParameters(['uint', 'string'], log.data)
+        amount = decoded[0].toString()
+        destinationaddress = decoded[1].trim()
+        assetguid = guid
         break
       }
+      if (!/^0x[0-9a-f]{128}$/i.test(log.data)) throw new Error('Invalid vault payment data')
+      if (!/^0{48}[0-9a-f]{16}$/i.test(log.topics[1].toString('hex')) ||
+          !/^0{24}[0-9a-f]{40}$/i.test(log.topics[2].toString('hex')) || guid === '0') throw new Error('Invalid vault payment topics')
+      const decoded = web3.eth.abi.decodeParameters(['uint256', 'bytes32'], log.data)
+      const commitment = decoded[1].slice(2)
+      const destination = paymentAddressFromCommitment(commitment, assetOpts.network)
+      const payer = '0x' + log.topics[2].toString('hex').slice(-40)
+      if (expected && (commitment !== expected.commitment || destination !== expected.destination ||
+          decoded[0].toString() !== expected.amount || guid !== expected.assetGuid || payer !== expected.freezer?.toLowerCase())) {
+        throw new Error('Proven payment does not match the transfer')
+      }
+      paymentCommitment = commitment
+      destinationaddress = destination
+      assetguid = guid
+      amount = decoded[0].toString()
+      break
     }
-
-    const ethtxid = web3.utils.sha3(Buffer.from(txvalue, 'hex')).substring(2) // not txid but txhash of the tx object used for calculating tx commitment without requiring transaction deserialization
-    return { ethtxid, blockhash, assetguid, destinationaddress, amount, txvalue, txroot, txparentnodes, txpath, blocknumber, receiptvalue, receiptroot, receiptparentnodes }
+    if (amount === undefined) throw new Error('Proven payment does not match the transfer')
+    const ethtxid = keccak256(Buffer.from(txvalue, 'hex')).slice(2)
+    return { ethtxid, blockhash, assetguid, paymentCommitment, destinationaddress, amount, txvalue, txroot, txparentnodes, txpath, blocknumber, receiptvalue, receiptroot, receiptparentnodes }
   } catch (e) {
     console.log('Exception: ' + e.message)
     return e
@@ -1283,6 +1389,28 @@ Returns: Returns sanitized UTXO object for use internally in this library
 function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts, assetMap, excludeZeroConf) {
   if (!txOpts) {
     txOpts = { rbf: false }
+  }
+  // Bitcoin and Syscoin regtest share bcrt and base58 versions.
+  const syscoinRegtest = network.bech32 === 'bcrt' && network.hashGenesisBlock === '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'
+  const syscoinP2MR = syscoinRegtest || network.bech32 === 'sys' || network.bech32 === 'tsys'
+  const ownedShrincs = new Set()
+  const scoped = txOpts.shrincsPayment
+  const releaseActive = scoped !== undefined && shrincsPaymentSuiteActive(network, scoped?.status)
+  let shrincsAddresses
+  if (scoped !== undefined) {
+    if (!releaseActive || !Array.isArray(scoped.addresses)) throw new Error('Inactive or mismatched SHRINCS payment profile')
+    shrincsAddresses = scoped.addresses
+  } else if (syscoinRegtest) {
+    // Compatibility for callers pinned to the pre-release test API. Never authorizes a public network.
+    shrincsAddresses = Array.isArray(txOpts.regtestShrincsPaymentAddresses) ? txOpts.regtestShrincsPaymentAddresses : []
+  }
+  if (shrincsAddresses) {
+    if (shrincsAddresses.length > 5120) throw new Error('SHRINCS payment window too large')
+    for (const address of shrincsAddresses) {
+      const decoded = bjs.address.fromBech32(address)
+      if (decoded.prefix !== network.bech32 || decoded.version !== 2 || decoded.data.length !== 32) throw new Error('Invalid SHRINCS payment address')
+      ownedShrincs.add(address)
+    }
   }
   const sanitizedUtxos = { utxos: [], assets: new Map() }
   // An already-sanitized object always carries an assets Map, empty or not, so a
@@ -1328,8 +1456,21 @@ function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts,
       // a single list may mix both. Policy below is applied to every entry regardless.
       const txId = utxo.txId !== undefined ? utxo.txId : utxo.txid
       const newUtxo = { type: 'LEGACY', address: utxo.address, txId, path: utxo.path, vout: utxo.vout, value: web3.utils.toBN(utxo.value), locktime: utxo.locktime, confirmations: utxo.confirmations }
-      if (newUtxo.address.startsWith(network.bech32)) {
+      if (newUtxo.address.toLowerCase().startsWith(network.bech32 + '1')) {
         newUtxo.type = 'BECH32'
+        if (syscoinP2MR) {
+          try {
+            const decoded = bjs.address.fromBech32(newUtxo.address)
+            if (decoded.prefix === network.bech32 && decoded.version === 2 && decoded.data.length === 32) {
+              // A v2 program hides its leaf. Only a wallet-owned address identifies its signing profile.
+              newUtxo.type = ownedShrincs.has(newUtxo.address) || (scoped === undefined && syscoinRegtest && txOpts.regtestShrincsPaymentAddress === newUtxo.address)
+                ? 'P2MR_SHRINCS_STATELESS'
+                : 'P2MR'
+            }
+          } catch (_) {
+            // Address-to-script conversion reports the invalid address when building the PSBT.
+          }
+        }
       }
       if (utxo.assetInfo) {
         const assetGuid = utxo.assetInfo.assetGuid
@@ -1445,16 +1586,12 @@ function setPoDA (bjstx, blobData) {
   if (!blobData) {
     return
   }
-  for (let key = 0; key < bjstx.outs.length; key++) {
-    const out = bjstx.outs[key]
-    const chunksIn = bjs.script.decompile(out.script)
-    if (chunksIn[0] !== bjs.opcodes.OP_RETURN) {
-      continue
-    }
-    bjstx.outs.splice(key, 1)
-    const updatedData = [chunksIn[1], blobData]
-    bjstx.addOutput(bjs.payments.embed({ data: [Buffer.concat(updatedData)] }).output, BigInt(0))
-  }
+  const commitment = syscointx.getPoDAFromTx(bjstx)
+  if (!commitment) throw new Error('Missing signed PoDA commitment')
+  const output = bjstx.outs.find(out => out.script[0] === bjs.opcodes.OP_RETURN)
+  // Core extracts the CompactSize-framed vector and restores this signed output in place.
+  const payload = syscointx.bufferUtils.serializePoDA({ blobHash: commitment.blobHash, blobData })
+  output.script = bjs.payments.embed({ data: [payload] }).output
 }
 function copyPSBT (psbt, networkIn, outputIndexToModify, outputScript) {
   const psbtNew = new bjs.Psbt({ network: networkIn })
@@ -1957,7 +2094,7 @@ function scriptWitnessToWitnessStack (buffer) {
 
 // Match bitcoinjs prevout validation without its fee < 0 restriction:
 // Syscoin allocation burns can legitimately produce more native SYS than they consume.
-function inputFinalizeGetAmts (inputs, tx, cache, mustFinalize) {
+function inputFinalizeGetAmts (inputs, tx, cache, mustFinalize, blobData) {
   let inputAmount = 0n
   inputs.forEach((input, idx) => {
     if (mustFinalize && input.finalScriptSig) { tx.ins[idx].script = input.finalScriptSig }
@@ -1993,7 +2130,15 @@ function inputFinalizeGetAmts (inputs, tx, cache, mustFinalize) {
   /* if (fee < 0) {
     throw new Error('Outputs are spending more than Inputs');
   } */
-  const bytes = tx.virtualSize()
+  let bytes = tx.virtualSize()
+  if (syscointx.utils.isPoDATx(tx.version) && blobData instanceof Uint8Array && blobData.length <= 2097152) {
+    const commitment = syscointx.getPoDAFromTx(tx)
+    // Only the signed commitment can authorize a sidecar discount for the fee guard.
+    if (commitment && web3.utils.sha3(blobData).slice(2) === Buffer.from(commitment.blobHash).toString('hex')) {
+      bytes += Math.floor(blobData.length / 100)
+    }
+  }
+  cache.__POLICY_VSIZE = bytes
   cache.__FEE = fee
   cache.__EXTRACTED_TX = tx
   cache.__FEE_RATE = Math.floor(Number(fee / BigInt(bytes)))
@@ -2005,24 +2150,23 @@ function isFinalized (input) {
 
 function checkFees (psbt, cache, opts) {
   const feeRate = psbt.getFeeRate()
-  const vsize = cache.__EXTRACTED_TX.virtualSize()
+  const vsize = cache.__POLICY_VSIZE
   const satoshis = feeRate * vsize
   if (feeRate >= opts.maximumFeeRate) {
     throw new Error(
       `Warning: You are paying around ${(satoshis / 1e8).toFixed(8)} in ` +
-      `fees, which is ${feeRate} satoshi per byte for a transaction ` +
-      `with a VSize of ${vsize} bytes (segwit counted as 0.25 byte per ` +
-      'byte). Use setMaximumFeeRate method to raise your threshold, or ' +
+      `fees, which is ${feeRate} satoshis per virtual byte for a transaction ` +
+      `with a policy size of ${vsize} vbytes. Use setMaximumFeeRate to raise your threshold, or ` +
       'pass true to the first arg of extractTransaction.'
     )
   }
 }
 
-function getTxCacheValue (key, name, inputs, c) {
+function getTxCacheValue (key, name, inputs, c, blobData) {
   if (!inputs.every(isFinalized)) { throw new Error(`PSBT must be finalized to calculate ${name}`) }
   // Input metadata can change after a previous calculation; revalidate it.
   const tx = c.__TX.clone()
-  inputFinalizeGetAmts(inputs, tx, c, true)
+  inputFinalizeGetAmts(inputs, tx, c, true, blobData)
   if (key === '__FEE_RATE') return c.__FEE_RATE
   else if (key === '__FEE') return c.__FEE
 }
@@ -2034,12 +2178,13 @@ class SPSBT extends bjs.Psbt {
       '__FEE_RATE',
       'fee rate',
       this.data.inputs,
-      this.__CACHE
+      this.__CACHE,
+      this.blobData
     )
   }
 
   getFee () {
-    return getTxCacheValue('__FEE', 'fee', this.data.inputs, this.__CACHE)
+    return getTxCacheValue('__FEE', 'fee', this.data.inputs, this.__CACHE, this.blobData)
   }
 
   extractTransaction (disableFeeCheck, disableFinalize) {
@@ -2053,7 +2198,7 @@ class SPSBT extends bjs.Psbt {
       return c.__EXTRACTED_TX
     }
     const tx = c.__TX.clone()
-    inputFinalizeGetAmts(this.data.inputs, tx, c, !disableFinalize)
+    inputFinalizeGetAmts(this.data.inputs, tx, c, !disableFinalize, this.blobData)
     return tx
   }
 
@@ -2142,6 +2287,8 @@ module.exports = {
   fetchEstimateFee,
   sendRawTransaction,
   buildEthProof,
+  paymentAddressFromCommitment,
+  shrincsPaymentSuiteActive,
   signWithWIF,
   signWithKeyPair,
   setTaprootMetadata,

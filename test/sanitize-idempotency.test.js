@@ -1,5 +1,5 @@
 const test = require('tape')
-const { utils } = require('..')
+const { SyscoinJSLib, utils } = require('..')
 const { BN } = utils
 
 const NETWORK = utils.syscoinNetworks.mainnet
@@ -51,6 +51,105 @@ test('sanitizeBlockbookUTXOs normalizes raw Blockbook UTXOs', t => {
   t.equal(sanitized.utxos[0].txId, txid('a'), 'maps txid to txId')
   t.ok(BN.isBN(sanitized.utxos[0].value), 'converts value to BN')
   t.equal(sanitized.utxos[0].type, 'BECH32', 'derives the address type')
+  t.end()
+})
+
+test('classifies only Syscoin v2 32-byte payment programs as P2MR', t => {
+  const program = Buffer.alloc(32, 0x42)
+  const payment = utils.bitcoinjs.address.toBech32(program, 2, NETWORK.bech32)
+  const ordinary = utils.bitcoinjs.address.toBech32(program, 1, NETWORK.bech32)
+  const raw = rawUtxo('e')
+  const p2mr = utils.sanitizeBlockbookUTXOs(payment, { utxos: [{ ...raw }] }, NETWORK)
+  t.equal(p2mr.utxos[0].type, 'P2MR')
+  t.equal(utils.sanitizeBlockbookUTXOs(payment, p2mr, NETWORK).utxos[0].type, 'P2MR', 'classification survives repeated sanitization')
+  t.equal(utils.sanitizeBlockbookUTXOs(ordinary, { utxos: [{ ...raw }] }, NETWORK).utxos[0].type, 'BECH32')
+  t.equal(utils.sanitizeBlockbookUTXOs(payment.toUpperCase(), { utxos: [{ ...raw }] }, NETWORK).utxos[0].type, 'P2MR')
+  const bitcoin = utils.bitcoinjs.networks.bitcoin
+  const futureBitcoin = utils.bitcoinjs.address.toBech32(program, 2, bitcoin.bech32)
+  t.equal(utils.sanitizeBlockbookUTXOs(futureBitcoin, { utxos: [{ ...raw }] }, bitcoin).utxos[0].type, 'BECH32')
+  t.end()
+})
+
+test('bcrt fee classification uses the selected genesis and witness program', t => {
+  const bitcoin = utils.bitcoinjs.networks.regtest
+  const syscoin = { ...bitcoin, hashGenesisBlock: '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194' }
+  const classify = (network, version, bytes) => {
+    const address = utils.bitcoinjs.address.toBech32(Buffer.alloc(bytes, 1), version, 'bcrt')
+    return utils.sanitizeBlockbookUTXOs(address, { utxos: [rawUtxo('d')] }, network).utxos[0].type
+  }
+  t.equal(classify(syscoin, 2, 32), 'P2MR')
+  t.equal(classify(bitcoin, 2, 32), 'BECH32')
+  t.equal(classify({ ...bitcoin, hashGenesisBlock: '00'.repeat(32) }, 2, 32), 'BECH32')
+  t.equal(classify(syscoin, 2, 20), 'BECH32')
+  t.equal(classify(syscoin, 1, 32), 'BECH32')
+  t.end()
+})
+
+test('payment builder quotes the complete P2MR input, recipient and change', async t => {
+  const address = byte => utils.bitcoinjs.address.toBech32(Buffer.alloc(32, byte), 2, NETWORK.bech32)
+  const builder = new SyscoinJSLib(null, null, NETWORK)
+  const input = rawUtxo('e')
+  const { psbt, fee } = await builder.createTransaction(
+    { rbf: true }, address(1), [{ address: address(2), value: new BN(10000) }],
+    new BN(3), address(1), { utxos: [input] }
+  )
+  t.deepEqual(psbt.txOutputs.map(out => out.address), [address(2), address(1)])
+  t.equal(fee.toNumber(), 2137 * 3)
+  t.equal(BigInt(input.value) - psbt.txOutputs.reduce((sum, out) => sum + out.value, 0n), BigInt(fee.toNumber()))
+  t.end()
+})
+
+test('known regtest SHRINCS payments quote the stateless witness only for the selected account', async t => {
+  const genesis = '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'
+  const network = { ...utils.bitcoinjs.networks.regtest, hashGenesisBlock: genesis }
+  const address = byte => utils.bitcoinjs.address.toBech32(Buffer.alloc(32, byte), 2, 'bcrt')
+  const owned = address(1)
+  const other = address(2)
+  const quote = async (regtestShrincsPaymentAddress, fundingAddress) => {
+    const builder = new SyscoinJSLib(null, null, network)
+    return builder.createTransaction({ rbf: true, regtestShrincsPaymentAddress }, owned,
+      [{ address: other, value: new BN(10000) }], new BN(3), fundingAddress, { utxos: [rawUtxo('e')] })
+  }
+  t.equal((await quote(owned, owned)).fee.toNumber(), 1622 * 3)
+  t.equal((await quote(undefined, owned)).fee.toNumber(), 2137 * 3)
+  t.equal((await quote(other, owned)).fee.toNumber(), 2137 * 3)
+  const child = address(3)
+  const set = { regtestShrincsPaymentAddresses: [owned, child] }
+  const rows = { utxos: [owned, child, other].map((addr, i) => ({ ...rawUtxo(String(i + 1)), address: addr })) }
+  t.deepEqual(utils.sanitizeBlockbookUTXOs(null, rows, network, set).utxos.map(u => u.type),
+    ['P2MR_SHRINCS_STATELESS', 'P2MR_SHRINCS_STATELESS', 'P2MR'])
+  t.throws(() => utils.sanitizeBlockbookUTXOs(null, rows, network, { regtestShrincsPaymentAddresses: [owned, 'bad'] }))
+  const options = { regtestShrincsPaymentAddress: owned }
+  const raw = { ...rawUtxo('b'), type: 'P2MR_SHRINCS_STATELESS' }
+  const twice = utils.sanitizeBlockbookUTXOs(owned, { utxos: [raw] }, network, options)
+  t.equal(twice.utxos[0].type, 'P2MR_SHRINCS_STATELESS')
+  t.equal(utils.sanitizeBlockbookUTXOs(owned, twice, network).utxos[0].type, 'P2MR')
+  t.equal(utils.sanitizeBlockbookUTXOs(owned, twice, { ...network, hashGenesisBlock: '00'.repeat(32) }, options).utxos[0].type, 'BECH32')
+  t.end()
+})
+
+test('active SHRINCS fee templates follow the exact selected Syscoin network, tip and owned address', t => {
+  const profiles = [
+    ['sys', 'main', '0000022642db0346b6e01c2a397471f4f12e65d4f4251ec96c1f85367a61a7ab'],
+    ['tsys', 'test', '0000066e1a6b9cfeac8295dce0cc8d9170690a74bc4878cf8a0b412554f5c222'],
+    ['bcrt', 'regtest', '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194']
+  ]
+  for (const [bech32, chain, genesisHash] of profiles) {
+    const network = { ...NETWORK, bech32, hashGenesisBlock: genesisHash }
+    const own = utils.bitcoinjs.address.toBech32(Buffer.alloc(32, 1), 2, bech32)
+    const other = utils.bitcoinjs.address.toBech32(Buffer.alloc(32, 2), 2, bech32)
+    const p2mr = { genesisHash, nextBlockHeight: 20, preparationActive: true, shrincsPaymentActive: true, paymentSignatureSuite: 'shrincs-sha256-v1' }
+    const status = { backend: { chain, blocks: 19, p2mr } }
+    const rows = () => ({ utxos: [own, other].map((address, i) => ({ ...rawUtxo(String(i + 1)), address })) })
+    const classify = (current, addresses = [own], selected = network) => utils.sanitizeBlockbookUTXOs(null, rows(), selected, { shrincsPayment: { status: current, addresses } }).utxos.map(u => u.type)
+    t.deepEqual(classify(status), ['P2MR_SHRINCS_STATELESS', 'P2MR'], chain)
+    t.throws(() => classify({ ...status.backend, blocks: 20 }), /mismatched/)
+    t.throws(() => classify({ ...status.backend, p2mr: { ...p2mr, paymentSignatureSuite: 'unknown' } }), /mismatched/)
+    t.throws(() => classify({ ...status.backend, p2mr: { ...p2mr, shrincsPaymentActive: false } }), /mismatched/)
+    t.throws(() => classify({ ...status.backend, p2mr: { ...p2mr, genesisHash: '00'.repeat(32) } }), /mismatched/)
+    t.throws(() => classify(status, ['malformed']))
+    t.throws(() => classify(status, [own], { ...network, hashGenesisBlock: '00'.repeat(32) }), /mismatched/)
+  }
   t.end()
 })
 
@@ -194,5 +293,19 @@ test('sanitizeBlockbookUTXOs accepts a new raw asset beside a nonempty sanitized
   )
   t.ok(mixed.assets.has(TARGET_ASSET), 'keeps the existing sanitized asset metadata')
   t.ok(mixed.assets.has(OTHER_ASSET), 'adds metadata for the newly encountered modern asset')
+  t.end()
+})
+
+test('witness inputs and outputs survive PSBT serialization above the safe Number range', async t => {
+  const builder = new SyscoinJSLib(null, null, NETWORK)
+  const address = utils.bitcoinjs.address.toBech32(Buffer.alloc(20, 3), 0, NETWORK.bech32)
+  const input = rawUtxo('d', { value: '9007199255740993' })
+  const recipient = new BN('9007199254740993')
+  const { psbt, fee } = await builder.createTransaction({ rbf: true }, address, [{ address, value: recipient }],
+    new BN(2), address, { utxos: [input] })
+  const roundtrip = utils.bitcoinjs.Psbt.fromBase64(psbt.toBase64(), { network: NETWORK })
+  t.equal(roundtrip.data.inputs[0].witnessUtxo.value, 9007199255740993n)
+  t.equal(roundtrip.txOutputs[0].value, 9007199254740993n)
+  t.equal(roundtrip.txOutputs[1].value + BigInt(fee.toString()), 1000000n)
   t.end()
 })
