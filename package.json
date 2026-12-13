@@ -1,6 +1,6 @@
 {
   "name": "syscoinjs-lib",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "A transaction creation library interfacing with coin selection for Syscoin.",
   "keywords": [
     "coinselect",
@@ -57,10 +57,11 @@
     "bn.js": "^5.2.4",
     "bs58": "^6.0.0",
     "ecpair": "^3.0.1",
-    "eth-object": "https://github.com/syscoin/eth-object.git",
+    "eth-object": "git+https://github.com/syscoin/eth-object.git#b5ff300f57c136138b31d6e570c816a147e0f1c9",
     "eth-proof": "^2.1.6",
+    "eth-util-lite": "^1.0.1",
     "ethers": "^6.17.0",
-    "syscointx-js": "git+https://github.com/syscoin/syscointx-js.git#5425f0c0d134b64cbc93c90254f3019cd6301997",
+    "syscointx-js": "2.1.0",
     "varuint-bitcoin": "^2.0.0"
   }
 }

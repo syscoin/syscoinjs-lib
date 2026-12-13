@@ -1,3 +1,9 @@
+# 2.1.0
+Use the wallet's signing profile to estimate P2MR fees and account for PoDA
+payloads. Verify bridge mint inputs against the selected block and load proof
+dependencies only when building a mint. Pin the existing Syscoin `eth-object`
+revision for typed transactions.
+
 # 1.0.280
 Validate owned legacy prevout scripts in browser and native Buffer implementations.
 
