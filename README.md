@@ -101,6 +101,8 @@ These are some supporting functions used to support the library like working wit
 - [buildEthProof()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L190)
 - [sanitizeBlockbookUTXOs()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L277)
 
+Transaction builders take a BN fee rate in satoshis per virtual byte. PoDA funding includes one additional virtual byte for every complete 100 bytes of sidecar data.
+
 ### Owned Blockbook transaction transport
 
 Hosts can supply `{ fetch, signal }` as the fourth argument to `fetchBackendUTXOS` or `fetchEstimateFee`. Pass the same shape as the fourth argument to `new SyscoinJSLib(null, backendUrl, network, transport)` to bind funding and legacy previous-transaction reads for a read-only PSBT builder. Supply the source and change address as usual. Owned legacy reads verify the previous transaction ID and compare the referenced output's exact value and advertised address script with the funding input. Owned fee estimates require a successful response with a finite positive decimal quote. The transport owns origin verification, redirect refusal, response size limits and deadlines for its reads. Aborting the signal also cancels a pending retry wait.
@@ -273,3 +275,18 @@ This library consumes [syscointx-js](https://github.com/syscoin/syscointx-js) fo
 - [web3](https://github.com/ethereum/web3.js/) - Ethereum JavaScript API which connects to the Generic JSON-RPC spec.
 
 ## LICENSE [MIT](LICENSE)
+
+### Fee estimates for active SHRINCS payments
+
+For an account whose wallet has already identified owned stateless SHRINCS
+payment addresses, pass `txOpts.shrincsPayment = { status, addresses }` to
+transaction construction. `status` is the current chain status obtained from
+the wallet's selected, trusted Core or Blockbook endpoint. The fee template
+requires the matching network/genesis, exact next-block height and active
+`shrincs-sha256-v1` suite. It applies only to the listed owned addresses.
+
+This API selects a fee template, not a signing policy or bridge payout
+format. It does not authorize a spend or change how historic mint receipts
+commit to their destination. Callers must recheck activation and custody
+before signing. The old regtest fee options remain a temporary compatibility
+path for pre-release consumers; do not use them for a release.

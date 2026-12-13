@@ -543,7 +543,7 @@ Syscoin.prototype.createPSBTFromRes = async function (res, redeemOrWitnessScript
       }
     } else {
       // bitcoinjs-lib v7 requires BigInt for witnessUtxo.value
-      inputObj.witnessUtxo = { script: utils.bitcoinjs.address.toOutputScript(input.address, this.network), value: BigInt(input.value.toNumber()) }
+      inputObj.witnessUtxo = { script: utils.bitcoinjs.address.toOutputScript(input.address, this.network), value: BigInt(input.value.toString(10)) }
       if (redeemOrWitnessScript) {
         inputObj.witnessScript = redeemOrWitnessScript
       }
@@ -584,7 +584,7 @@ Syscoin.prototype.createPSBTFromRes = async function (res, redeemOrWitnessScript
     psbt.addOutput({
       script: output.script,
       address: output.script ? null : output.address,
-      value: BigInt(output.value.toNumber())
+      value: BigInt(output.value.toString(10))
     })
     // Add asset information if available
     if (output.assetInfo) {
@@ -638,6 +638,7 @@ Syscoin.prototype.send = async function (psbt, SignerIn, submission) {
     return psbt
   }
   if (this.blockbookURL) {
+    if (psbt.blobData) bjstx = bjstx.clone()
     utils.setPoDA(bjstx, psbt.blobData)
     const response = await utils.sendRawTransaction(this.blockbookURL, bjstx.toHex(), SignerIn)
     if (response && response.result) {
@@ -751,7 +752,7 @@ Param txOpts: Optional. Transaction options. Fields are described below:
   Field assetWhiteList. Optional. null by default. Allows UTXO's to be added from assets in the whitelist or the asset being sent
 Param changeAddress: Optional. Change address if defined is where change outputs are sent to. If not defined and Signer is defined then a new change address will be automatically created using the next available change address index in the HD path
 Param outputsArr: Required. Output array defining tuples to which addresses to send coins to and how much. Outputs can include a 'subtractFeeFrom' boolean field to subtract the transaction fee from that output.
-Param feeRate: Optional. Defaults to 10 satoshi per byte. How many satoshi per byte the network fee should be paid out as.
+Param feeRate: Required. Network fee rate as a BN in satoshis per virtual byte.
 Param fromXpubOrAddress: Optional. If wanting to fund from a specific XPUB or address specify this field should be set
 Param utxos: Optional. Pass in specific utxos to fund a transaction.
 Param redeemOrWitnessScript: Optional. redeemScript for P2SH and witnessScript for P2WSH spending conditions.
@@ -807,7 +808,7 @@ Param assetMap: Required. Description of Map:
     ])
     Would send 1000 satoshi to address 'tsys1qdflre2yd37qtpqe2ykuhwandlhq04r2td2t9ae' in asset 'assetGuid'
 Param sysChangeAddress: Optional. Change address if defined is where Syscoin only change outputs are sent to. Does not apply to asset change outputs which are definable in the assetOpts object. If not defined and Signer is defined then a new change address will be automatically created using the next available change address index in the HD path
-Param feeRate: Optional. Defaults to 10 satoshi per byte. How many satoshi per byte the network fee should be paid out as.
+Param feeRate: Required. Network fee rate as a BN in satoshis per virtual byte.
 Param sysFromXpubOrAddress: Optional. If wanting to fund from a specific XPUB or address specify this field should be set
 Param utxos: Optional. Pass in specific utxos to fund a transaction.
 Param res: Required. The resulting object passed in which is assigned from syscointx.createTransaction()/syscointx.createAssetTransaction()
@@ -865,7 +866,7 @@ Param assetMap: Required. Description of Map:
     ])
     Would burn 1000 satoshi in asset 'assetGuid'
 Param sysChangeAddress: Optional. Change address if defined is where Syscoin only change outputs are sent to. Does not apply to asset change outputs which are definable in the assetOpts object. If not defined and Signer is defined then a new change address will be automatically created using the next available change address index in the HD path
-Param feeRate: Optional. Defaults to 10 satoshi per byte. How many satoshi per byte the network fee should be paid out as.
+Param feeRate: Required. Network fee rate as a BN in satoshis per virtual byte.
 Param sysFromXpubOrAddress: Optional. If wanting to fund from a specific XPUB or address specify this field should be set
 Param utxos: Optional. Pass in specific utxos to fund a transaction.
 Param redeemOrWitnessScript: Optional. redeemScript for P2SH and witnessScript for P2WSH spending conditions.
@@ -944,7 +945,7 @@ Param assetMap: Optional. Auto-filled by eth-proof if it is used (pass ethtxid a
     ])
     Would mint 1000 satoshi to address 'tsys1qdflre2yd37qtpqe2ykuhwandlhq04r2td2t9ae' in asset 'assetGuid'
 Param sysChangeAddress: Optional. Change address if defined is where Syscoin only change outputs are sent to. Does not apply to asset change outputs which are definable in the assetOpts object. If not defined and Signer is defined then a new change address will be automatically created using the next available change address index in the HD path
-Param feeRate: Optional. Defaults to 10 satoshi per byte. How many satoshi per byte the network fee should be paid out as.
+Param feeRate: Required. Network fee rate as a BN in satoshis per virtual byte.
 Param sysFromXpubOrAddress: Optional. If wanting to fund from a specific XPUB or address specify this field should be set
 Param utxos: Optional. Pass in specific utxos to fund a transaction.
 Param redeemOrWitnessScript: Optional. redeemScript for P2SH and witnessScript for P2WSH spending conditions.
@@ -964,7 +965,8 @@ Syscoin.prototype.assetAllocationMint = async function (assetOpts, txOpts, asset
     }
   }
   if (!assetMap) {
-    const ethProof = await utils.buildEthProof(assetOpts)
+    const ethProof = await utils.buildEthProof({ ...assetOpts, network: this.network })
+    if (ethProof instanceof Error) throw ethProof
     let changeAddress
     if (this.Signer) {
       changeAddress = await this.Signer.getNewChangeAddress()
@@ -1035,7 +1037,7 @@ Param assetMap: Required. Description of Map:
     Would mint 1000 satoshi to address 'tsys1qdflre2yd37qtpqe2ykuhwandlhq04r2td2t9ae' in asset 'assetGuid'.
     Would also end up burning 1000 SYS satoshi to OP_RETURN output
 Param sysChangeAddress: Optional. Change address if defined is where Syscoin only change outputs are sent to. Does not apply to asset change outputs which are definable in the assetOpts object. If not defined and Signer is defined then a new change address will be automatically created using the next available change address index in the HD path
-Param feeRate: Optional. Defaults to 10 satoshi per byte. How many satoshi per byte the network fee should be paid out as.
+Param feeRate: Required. Network fee rate as a BN in satoshis per virtual byte.
 Param sysFromXpubOrAddress: Optional. If wanting to fund from a specific XPUB or address specify this field should be set
 Param utxos: Optional. Pass in specific utxos to fund a transaction.
 Param redeemOrWitnessScript: Optional. redeemScript for P2SH and witnessScript for P2WSH spending conditions.
@@ -1078,7 +1080,7 @@ Param txOpts: Required. Transaction options. Fields are described below:
   Field blobData. Required. String representing data
   Field rbf. Optional. True by default. Replace-by-fee functionality allowing one to bump transaction by increasing fee for UTXOs used.
 Param changeAddress: Optional. Change address if defined is where change outputs are sent to. If not defined and Signer is defined then a new change address will be automatically created using the next available change address index in the HD path
-Param feeRate: Optional. Defaults to 10 satoshi per byte. How many satoshi per byte the network fee should be paid out as.
+Param feeRate: Required. Network fee rate as a BN in satoshis per virtual byte.
 Param fromXpubOrAddress: Optional. If wanting to fund from a specific XPUB or address specify this field should be set
 Param utxos: Optional. Pass in specific utxos to fund a transaction.
 Param redeemOrWitnessScript: Optional. redeemScript for P2SH and witnessScript for P2WSH spending conditions.
@@ -1091,9 +1093,13 @@ Syscoin.prototype.createPoDA = async function (txOpts, changeAddress, feeRate, f
     }
   }
   utxos = await this.fetchAndSanitizeUTXOs(utxos, fromXpubOrAddress, txOpts)
-  const strData = '0x' + txOpts.blobData
-  txOpts.blobData = Buffer.from(txOpts.blobData, 'hex')
-  txOpts.blobHash = Buffer.from(utils.web3.utils.sha3(strData).slice(2), 'hex')
+  const encoded = txOpts.blobData
+  if (typeof encoded !== 'string' || !encoded.length || encoded.length > 4194304 ||
+      encoded.length % 2 !== 0 || /[^a-f0-9]/i.test(encoded)) {
+    throw new Error('PoDA blobData must encode 1 to 2097152 complete bytes in hexadecimal')
+  }
+  const blobData = Buffer.from(encoded, 'hex')
+  txOpts = { ...txOpts, blobData, blobHash: Buffer.from(utils.web3.utils.sha3(blobData).slice(2), 'hex') }
   const res = syscointx.createPoDA(txOpts, utxos, changeAddress, feeRate, this.network)
 
   // Check if the result is an error
