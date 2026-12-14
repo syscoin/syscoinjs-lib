@@ -149,8 +149,8 @@ test('buildEthProof decodes the manager commitment receipt and derives the mint 
     const base = Header.fromRpc(block).raw.map(b => '0x' + b.toString('hex'))
     let receiptIndex = 0
     let wrongReceiptHeader = false
-    const commitment = '62690d4c9a4e9576a8f14a0ed23c2905f838358c31bceb0a2c140cfcd1d1185a'
-    const destination = 'bcrt1z5dvzzgykc49xhtu3hwvqmra5gp7qxq645gzl64fvg2urrf73v2tqn9pwue'
+    const commitment = 'da39f041063a0390f5346f958350043a6a31bb9e84936f51402d5f9ba5ce93a4'
+    const destination = 'bcrt1zsadu938qehpzawkptzmdtnnn8kdtpjpvrvfyawuah9txffpuujuqnlz4a4'
     const freezer = '0x' + '23'.repeat(20)
     const abi = AbiCoder.defaultAbiCoder()
     const log = Log.fromRpc({ address: manager,
@@ -198,6 +198,22 @@ test('buildEthProof decodes the manager commitment receipt and derives the mint 
         assert.equal(result.amount, '100000000')
         assert.equal(result.assetguid, '77')
       }
+      for (const [network, recipient] of [
+        [utils.syscoinNetworks.mainnet, 'sys1ztz77c8yxksj4v5vjagxj05l2jgxlesgu36q62shhfux83j70539svmdhes'],
+        [utils.syscoinNetworks.testnet, 'tsys1zrw0ac6qa8we4jlmssegxzsqcvpw904n2yv6ckk8t38spyt0rgwaq40c5dd']
+      ]) {
+        const expectedPayment = { ...options.expectedPayment, destination: recipient }
+        const result = await utils.buildEthProof({ ...options, network, expectedPayment })
+        assert.equal(result.destinationaddress, recipient)
+        assert.equal(result.paymentCommitment, commitment)
+      }
+      const legacy = 'sys1q8qurswpc8qurswpc8qurswpc8qurswpcuceuux'
+      logs = [Log.fromRpc({ address: manager,
+        topics: [id('TokenFreeze(uint64,address,uint256,string)'), ...log[1].slice(1)],
+        data: abi.encode(['uint256', 'string'], [100000000, legacy]) }).raw]
+      const prior = await utils.buildEthProof({ ethtxid: options.ethtxid, network: utils.syscoinNetworks.mainnet })
+      assert.equal(prior.destinationaddress, legacy)
+      assert.equal(prior.paymentCommitment, undefined)
       logs = [...Array(11).fill(appLog), log]
       for (const type of ['0x0', '0x1', '0x2']) {
         provenTx = makeTransaction(type, manager)

@@ -355,6 +355,22 @@ test('bridge burn accepts modern Blockbook UTXO arrays without a top-level asset
   t.end()
 })
 
+test('preloaded bridge burns distinguish omitted assets from an explicit empty list', async t => {
+  const syscoin = new Syscoin(null, null, utils.syscoinNetworks.testnet)
+  const { utxos } = typedGuidUtxoFixture(NUMERIC_TARGET_ASSET)
+  const burn = rows => syscoin.assetAllocationBurn(bridgeAssetOpts(), {}, assetMapFor(), ADDRESS, new BN(10), ADDRESS, rows)
+  const { psbt } = await burn({ utxos })
+  t.equal(psbt.inputCount, 2, 'uses the asset and separate fee input')
+  t.equal(psbt.toBase64(), (await burn(utxos)).psbt.toBase64(), 'matches a raw Blockbook array')
+  try {
+    await burn({ utxos, assets: [] })
+    t.fail('explicit empty assets must exclude the unlisted asset')
+  } catch (err) {
+    t.equal(err.code, 'INVALID_BRIDGE_BURN_MISSING_INPUT_ASSET')
+  }
+  t.end()
+})
+
 test('legacy Blockbook responses reject UTXO assets missing from the top-level assets collection', async t => {
   const legacyUtxos = {
     assets: [
