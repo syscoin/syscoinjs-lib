@@ -54,6 +54,24 @@ test('sanitizeBlockbookUTXOs normalizes raw Blockbook UTXOs', t => {
   t.end()
 })
 
+test('WIF fee hints bind only to native inputs at the selected P2PKH address', t => {
+  const base58 = version => utils.bitcoinjs.address.toBase58Check(Buffer.alloc(20, 1), version)
+  const address = base58(NETWORK.pubKeyHash)
+  const utxos = [
+    { ...rawUtxo('a'), address, p2pkhCompressed: true },
+    { ...rawUtxo('b', { assetGuid: TARGET_ASSET }), address },
+    { ...rawUtxo('c'), address: base58(NETWORK.scriptHash) }
+  ]
+  const opts = { p2pkhFunding: { address, compressed: false } }
+  const result = sanitize({ utxos }, opts)
+  t.deepEqual(result.utxos.map(input => input.p2pkhCompressed), [false, undefined, undefined])
+  t.equal(result.utxos[0].type, 'LEGACY')
+  t.equal(reSanitize(result).utxos[0].p2pkhCompressed, undefined)
+  opts.p2pkhFunding.address = utxos[2].address
+  t.equal(sanitize({ utxos }, opts).utxos[2].p2pkhCompressed, undefined)
+  t.end()
+})
+
 test('classifies only Syscoin v2 32-byte payment programs as P2MR', t => {
   const program = Buffer.alloc(32, 0x42)
   const payment = utils.bitcoinjs.address.toBech32(program, 2, NETWORK.bech32)

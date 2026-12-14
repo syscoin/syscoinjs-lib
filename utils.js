@@ -1393,6 +1393,9 @@ function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts,
   // Bitcoin and Syscoin regtest share bcrt and base58 versions.
   const syscoinRegtest = network.bech32 === 'bcrt' && network.hashGenesisBlock === '28a2c2d251f46fac05ade79085cbcb2ae4ec67ea24f1f1c7b40a348c00521194'
   const syscoinP2MR = syscoinRegtest || network.bech32 === 'sys' || network.bech32 === 'tsys'
+  const funding = txOpts.p2pkhFunding
+  const p2pkh = typeof funding?.compressed === 'boolean' && !txOpts.blobHash &&
+    bjs.address.toOutputScript(funding.address, network)[0] === bitcoinops.OP_DUP
   const ownedShrincs = new Set()
   const scoped = txOpts.shrincsPayment
   const releaseActive = scoped !== undefined && shrincsPaymentSuiteActive(network, scoped?.status)
@@ -1489,6 +1492,9 @@ function sanitizeBlockbookUTXOs (sysFromXpubOrAddress, utxoObj, network, txOpts,
           console.log('SKIPPING utxo')
           return
         }
+      }
+      if (p2pkh && !utxo.assetInfo && newUtxo.address === funding.address) {
+        newUtxo.p2pkhCompressed = funding.compressed
       }
       sanitizedUtxos.utxos.push(newUtxo)
     })
