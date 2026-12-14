@@ -466,7 +466,7 @@ tape.test('decodeRawTransaction - Syscoin Asset Allocation Mint', (assert) => {
     ethtxid: Buffer.from('abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890', 'hex'),
     blockhash: Buffer.from('1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef', 'hex'),
     txpos: 42,
-    txparentnodes: Buffer.from('deadbeef', 'hex'),
+    txparentnodes: Buffer.alloc(43, 0xab),
     txpath: Buffer.from('cafebabe', 'hex'),
     receiptpos: 1,
     receiptparentnodes: Buffer.from('feedface', 'hex'),

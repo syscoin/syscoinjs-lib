@@ -232,16 +232,18 @@ function normalizeBridgeUtxos (utxos) {
     return utxos
   }
 
-  return {
+  const normalized = {
     ...utxos,
-    assets: Array.isArray(utxos.assets)
-      ? utxos.assets.map(asset => ({
-        ...asset,
-        assetGuid: normalizeAssetGuid(asset.assetGuid)
-      }))
-      : utxos.assets,
     utxos: Array.isArray(utxos.utxos) ? utxos.utxos.map(normalizeUtxo) : utxos.utxos
   }
+  // An omitted list lets the sanitizer use per-output metadata. An empty list excludes it.
+  if (Array.isArray(normalized.assets)) {
+    normalized.assets = normalized.assets.map(asset => ({
+      ...asset,
+      assetGuid: normalizeAssetGuid(asset.assetGuid)
+    }))
+  }
+  return normalized
 }
 
 function removeAssetUtxos (utxos) {
