@@ -94,7 +94,7 @@ test('payment builder quotes the complete P2MR input, recipient and change', asy
     new BN(3), address(1), { utxos: [input] }
   )
   t.deepEqual(psbt.txOutputs.map(out => out.address), [address(2), address(1)])
-  t.equal(fee.toNumber(), 2137 * 3)
+  t.equal(fee.toNumber(), 1630 * 3)
   t.equal(BigInt(input.value) - psbt.txOutputs.reduce((sum, out) => sum + out.value, 0n), BigInt(fee.toNumber()))
   t.end()
 })
@@ -111,8 +111,8 @@ test('known regtest SHRINCS payments quote the stateless witness only for the se
       [{ address: other, value: new BN(10000) }], new BN(3), fundingAddress, { utxos: [rawUtxo('e')] })
   }
   t.equal((await quote(owned, owned)).fee.toNumber(), 1622 * 3)
-  t.equal((await quote(undefined, owned)).fee.toNumber(), 2137 * 3)
-  t.equal((await quote(other, owned)).fee.toNumber(), 2137 * 3)
+  t.equal((await quote(undefined, owned)).fee.toNumber(), 1630 * 3)
+  t.equal((await quote(other, owned)).fee.toNumber(), 1630 * 3)
   const child = address(3)
   const set = { regtestShrincsPaymentAddresses: [owned, child] }
   const rows = { utxos: [owned, child, other].map((addr, i) => ({ ...rawUtxo(String(i + 1)), address: addr })) }

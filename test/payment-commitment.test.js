@@ -1,9 +1,9 @@
 const test = require('tape')
 const { paymentAddressFromCommitment } = require('../utils')
 
-test('derives the Core regtest SLH payment address from its wire commitment', t => {
-  const commitment = '62690d4c9a4e9576a8f14a0ed23c2905f838358c31bceb0a2c140cfcd1d1185a'
+test('derives the Core regtest SHRINCS payment address from its wire commitment', t => {
+  const commitment = 'da39f041063a0390f5346f958350043a6a31bb9e84936f51402d5f9ba5ce93a4'
   t.equal(paymentAddressFromCommitment(commitment, { bech32: 'bcrt' }),
-    'bcrt1z5dvzzgykc49xhtu3hwvqmra5gp7qxq645gzl64fvg2urrf73v2tqn9pwue')
+    'bcrt1zsadu938qehpzawkptzmdtnnn8kdtpjpvrvfyawuah9txffpuujuqnlz4a4')
   t.end()
 })

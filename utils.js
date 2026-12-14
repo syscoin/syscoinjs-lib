@@ -1225,7 +1225,7 @@ function paymentAddressFromCommitment (paymentCommitment, network) {
     throw new Error('Invalid Syscoin payment commitment or network')
   }
   const leaf = Buffer.from(bjs.crypto.taggedHash('TapLeaf', Buffer.concat([
-    Buffer.from([0xc2, 68, 0x53, 32]), Buffer.from(genesis, 'hex').reverse(),
+    Buffer.from([0xc4, 68, 0x53, 32]), Buffer.from(genesis, 'hex').reverse(),
     Buffer.from([32]), Buffer.from(paymentCommitment, 'hex'), Buffer.from([0xac])
   ])))
   const sibling = Buffer.from(bjs.crypto.taggedHash('TapLeaf', Buffer.from([0xc0, 1, 0x6a])))
