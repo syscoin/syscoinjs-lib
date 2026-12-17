@@ -1275,12 +1275,40 @@ function checkProofHeader (proofHeader, canonicalHeader, minimumLength) {
   }
 }
 
+// Select the trusted network and pinned manager here. A deposit or RPC
+// response cannot choose another vault. Caller-owned providers stay open.
+async function buildFrameEthProof (assetOpts) {
+  let owned
+  try {
+    if (!assetOpts.provider) {
+      if (typeof assetOpts.web3url !== 'string' || !assetOpts.web3url) throw new Error('Missing NEVM RPC URL')
+      owned = new JsonRpcProvider(assetOpts.web3url, assetOpts.network?.bech32 === 'sys' ? 57 : 5700, { staticNetwork: true })
+    }
+    return await require('./frame-proof').buildProof(assetOpts.provider || owned, assetOpts, {
+      headerBytes: rpcHeaderBytes,
+      genesis: genesisByPrefix[assetOpts.network?.bech32],
+      vault: VaultManager.toLowerCase(),
+      legacyTopic: '0x' + tokenFreezeFunction,
+      paymentTopic: '0x' + paymentFreezeTopic,
+      paymentAddress: paymentAddressFromCommitment
+    })
+  } catch (err) {
+    return err instanceof Error ? err : new Error('Frame proof failed')
+  } finally {
+    if (owned) owned.destroy()
+  }
+}
+
 /* buildEthProof
 Purpose: Build Ethereum SPV proof using eth-proof library
 Param assetOpts: Required. Object containing web3url and ethtxid fields populated
 Returns: Returns JSON object in response, SPV proof object in JSON
 */
 async function buildEthProof (assetOpts) {
+  if (assetOpts.frameDepositsOnly === true) return buildFrameEthProof(assetOpts)
+  if (assetOpts.frameDepositsOnly !== undefined && assetOpts.frameDepositsOnly !== false) {
+    return new Error('Invalid Frame deposit policy')
+  }
   const { VerifyProof, GetProof } = require('eth-proof')
   const { encode } = require('eth-util-lite')
   const { Log } = require('eth-object')
@@ -2293,6 +2321,9 @@ module.exports = {
   fetchEstimateFee,
   sendRawTransaction,
   buildEthProof,
+  buildFrameEthProof,
+  validateFrameReceipts: (tx, results) => require('./frame-proof').validateFrameReceipts(tx, results),
+  decodeFrameTransaction: raw => require('./frame-proof').decodeFrameTransaction(raw),
   paymentAddressFromCommitment,
   shrincsPaymentSuiteActive,
   signWithWIF,

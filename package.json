@@ -1,6 +1,6 @@
 {
   "name": "syscoinjs-lib",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "description": "A transaction creation library interfacing with coin selection for Syscoin.",
   "keywords": [
     "coinselect",
@@ -27,6 +27,7 @@
   "files": [
     "index.js",
     "utils.js",
+    "frame-proof.js",
     "bip84-replacement.js",
     "polyfills"
   ],

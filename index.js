@@ -954,6 +954,13 @@ Param redeemOrWitnessScript: Optional. redeemScript for P2SH and witnessScript f
 Returns: PSBT if if Signer is set or result object which is used to create PSBT and sign/send if xpub/address are passed in to fund transaction
 */
 Syscoin.prototype.assetAllocationMint = async function (assetOpts, txOpts, assetMap, sysChangeAddress, feeRate, sysFromXpubOrAddress, utxos, redeemOrWitnessScript) {
+  if (assetOpts?.frameDepositsOnly === true) {
+    // The signer may wait for a new address before proof construction.
+    assetOpts = { ...assetOpts, expectedPayment: assetOpts.expectedPayment && { ...assetOpts.expectedPayment } }
+  }
+  if (assetMap && assetOpts?.frameDepositsOnly !== undefined && assetOpts.frameDepositsOnly !== false) {
+    throw new Error('Frame mint requires a proven payment and derived asset map')
+  }
   if (this.Signer) {
     if (assetMap) {
       for (const valueAssetObj of assetMap.values()) {

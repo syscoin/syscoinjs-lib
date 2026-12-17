@@ -133,6 +133,25 @@ These are the HDSigner exported functions, HDSigner is used to manage creating a
 - [getRootNode()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L636)
 
 
+### NEVM Frame deposits
+
+Select the deposit policy from trusted chain configuration. When a drained vault
+requires Frames, set `frameDepositsOnly: true` in the options passed to
+`utils.buildEthProof` or `assetAllocationMint`. Pass no asset map. The SDK
+derives the output from the verified payment. A missing Frame proof fails the
+request. Explicit `false` and omitted policy retain the historical proof path.
+
+Use the canonical Frame transaction ID in `ethtxid`. Pass the Syscoin network
+(`sys` for 57, `tsys` for 5700) to the proof helper and either `web3url` or a
+provider implementing `send(method, params)`. The required `expectedPayment`
+fields are `freezer` (Frame sender with 0x prefix), `commitment` (64 lowercase
+hex characters), `destination` (P2MR address), `amount` (decimal satoshi string)
+and `assetGuid` (`"123456"`).
+
+The Frame helper confirms both trie roots and the matching vault call and event.
+It needs full transaction raw bytes and nested Frame receipts from Sysgeth.
+The caller still checks finality and waits for Core to record the NEVM roots.
+
 ## Examples
 If you are looking to generate addresses, use WIFs or anything specific around crafting or doing blockchainy things not related to transaction creation, you may use [bitcoinjs-lib](https://github.com/bitcoinjs/bitcoinjs-lib) and use the Syscoin network parameters (see [utils.js](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L10) for the exported syscoinNetworks parameters).
 
