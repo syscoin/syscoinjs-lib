@@ -12,7 +12,7 @@ const SUCCESS = 1
 const SKIPPED = 2
 const UINT64 = 1n << 64n
 const FREEZE_P2MR = '0xbb456cb8'
-const GUID = 123456n
+const SYSX_GUID = 123456n
 const MAX_SATS = 9999999999n * 100000000n
 
 function check (condition, message) {
@@ -237,6 +237,40 @@ function readTransaction (item, block, index) {
   return { ...tx, type, raw }
 }
 
+function tokenInteger (value) {
+  check(typeof value === 'string' && value.length <= 78 && /^(0|[1-9][0-9]*)$/.test(value),
+    'Expected a canonical token integer')
+  const n = BigInt(value)
+  check(n < (1n << 256n), 'Token integer exceeds uint256')
+  return n
+}
+
+function verifyVaultCall (call, guid, amount, commitment, expected) {
+  let value, asset, tokenId
+  if (guid === SYSX_GUID) {
+    check(expected.assetAddr === undefined && expected.tokenId === undefined && expected.rawValue === undefined,
+      'Native payment cannot fulfill a token transfer')
+    value = amount * 10000000000n
+    asset = tokenId = 0n
+    check(call.value === value, 'Vault calldata or value mismatch')
+  } else {
+    // V2 assigns a separate 32-bit asset ID, skipping the SYSX slot. The high
+    // word is the vault's registry index, independent of the ERC token ID.
+    const assetId = guid & 0xffffffffn
+    const tokenIndex = guid >> 32n
+    asset = BigInt(hex(expected.assetAddr, 20))
+    tokenId = tokenInteger(expected.tokenId)
+    value = tokenInteger(expected.rawValue)
+    check(assetId !== 0n && assetId !== SYSX_GUID && asset !== 0n && value > 0n && call.value === 0n,
+      'Invalid Frame token deposit')
+    // ERC-20 amounts are scaled by the vault. Indexed assets transfer whole units.
+    check(tokenIndex === 0n ? tokenId === 0n : tokenId !== 0n && value === amount,
+      'Invalid token index or quantity')
+  }
+  const calldata = FREEZE_P2MR + [value, asset, tokenId].map(n => toBeHex(n, 32).slice(2)).join('') + commitment
+  check(call.data === calldata, 'Vault calldata or value mismatch')
+}
+
 function depositPayment (tx, receipt, network, expected, policy) {
   const vault = policy.vault
   const indices = tx.frames.flatMap((frame, i) => (frame.target || tx.sender) === vault ? [i] : [])
@@ -254,19 +288,17 @@ function depositPayment (tx, receipt, network, expected, policy) {
       if (topic !== policy.paymentTopic) continue
       check(i === index && !payment && log.topics.length === 3, 'Ambiguous or misplaced vault payment')
       const data = hex(log.data, 64)
-      const sats = BigInt(data.slice(0, 66))
+      const guid = BigInt(hex(log.topics[1], 32))
+      const amount = BigInt(data.slice(0, 66))
       const commitment = data.slice(66)
-      check(hex(log.topics[1], 32) === toBeHex(GUID, 32) &&
-        hex(log.topics[2], 32) === toBeHex(tx.sender, 32), 'Vault payment GUID or sender mismatch')
-      const wei = sats * 10000000000n
-      const calldata = FREEZE_P2MR + toBeHex(wei, 32).slice(2) + '00'.repeat(64) + commitment
-      check(sats > 0n && sats <= MAX_SATS && call.value === wei && call.data === calldata,
-        'Vault calldata or value mismatch')
+      check(guid > 0n && guid < UINT64 && amount > 0n && amount <= MAX_SATS &&
+        hex(log.topics[2], 32) === toBeHex(tx.sender, 32), 'Invalid vault payment')
+      verifyVaultCall(call, guid, amount, commitment, expected)
       const destination = policy.paymentAddress(commitment, network)
       check(commitment === expected.commitment && destination === expected.destination &&
-        sats.toString() === expected.amount && GUID.toString() === expected.assetGuid &&
+        amount.toString() === expected.amount && guid.toString() === expected.assetGuid &&
         hex(expected.freezer, 20) === tx.sender, 'Proven payment does not match the transfer')
-      payment = { assetguid: GUID.toString(), paymentCommitment: commitment, destinationaddress: destination, amount: sats.toString() }
+      payment = { assetguid: guid.toString(), paymentCommitment: commitment, destinationaddress: destination, amount: amount.toString() }
     }
   }
   check(payment, 'Missing vault payment')

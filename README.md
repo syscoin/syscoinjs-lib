@@ -145,8 +145,26 @@ Use the canonical Frame transaction ID in `ethtxid`. Pass the Syscoin network
 (`sys` for 57, `tsys` for 5700) to the proof helper and either `web3url` or a
 provider implementing `send(method, params)`. The required `expectedPayment`
 fields are `freezer` (Frame sender with 0x prefix), `commitment` (64 lowercase
-hex characters), `destination` (P2MR address), `amount` (decimal satoshi string)
-and `assetGuid` (`"123456"`).
+hex characters), `destination` (P2MR address), `amount` and `assetGuid`.
+Use canonical decimal strings for the expected amount and GUID from the
+vault event. Only the authenticated event supplies the mint allocation.
+
+For native SYS use `assetGuid: "123456"` and the expected amount in satoshis.
+For a token return, also specify `assetAddr` (the nonzero 20-byte token contract
+with 0x prefix), `rawValue` and `tokenId` (decimal uint256 strings). The successful
+vault call must carry zero native SYS and match those exact arguments.
+
+| Deposit | rawValue | tokenId | amount | assetGuid |
+|---|---:|---:|---:|---:|
+| One ERC-20 token with six decimals | "1000000" | "0" | "100000000" | "42" |
+| ERC-721 | "1" | "123" | "1" | "30064771114" |
+| Five ERC-1155 units | "5" | "123" | "5" | "30064771114" |
+
+These independent examples use asset ID 42. For indexed tokens the upper
+32 bits of the GUID hold the vault's registered index (7 here). The contract's
+token ID (123 here) is a separate calldata argument. ERC-20 uses index zero.
+Obtain the expected asset mapping and amounts from the reviewed transfer.
+The SDK checks them against the call and event without querying token metadata.
 
 The Frame helper confirms both trie roots and the matching vault call and event.
 It needs full transaction raw bytes and nested Frame receipts from Sysgeth.

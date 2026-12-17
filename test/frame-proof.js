@@ -226,3 +226,119 @@ test('Frame mode rejects legacy, mixed-block inconsistencies and substituted pay
   const rejected = await client.assetAllocationMint(v.opts, {}, new Map()).catch(e => e)
   t.match(rejected.message, /derived asset map/)
 })
+
+const erc20 = { assetAddr: '0x' + '66'.repeat(20), tokenId: '0', rawValue: '1000000', assetGuid: '42', amount: '100000000' }
+const erc721 = { ...erc20, tokenId: '123', rawValue: '1', assetGuid: '30064771114', amount: '1' }
+const erc1155 = { ...erc721, rawValue: '5', amount: '5' }
+
+function tokenFixture (token, adjust) {
+  const v = fixture(x => {
+    const call = x.frames[4]
+    call[4] = '0x'
+    call[5] = '0xbb456cb8' + toBeHex(token.rawValue, 32).slice(2) +
+      toBeHex(token.assetAddr, 32).slice(2) + toBeHex(token.tokenId, 32).slice(2) + commitment
+    x.event.topics[1] = toBeHex(token.assetGuid, 32)
+    x.event.data = toBeHex(token.amount, 32) + commitment
+    if (adjust) adjust(x)
+  })
+  Object.assign(v.opts.expectedPayment, token)
+  return v
+}
+
+test('Frame token mints use the vault GUID and amount at the P2MR destination', async t => {
+  const { bufferUtils } = require('syscointx-js')
+  const large = { ...erc1155, tokenId: ((1n << 256n) - 1n).toString(), assetGuid: ((1n << 63n) + 42n).toString() }
+  for (const token of [erc20, erc721, erc1155, large]) {
+    const { opts, txID } = tokenFixture(token)
+    const proof = await utils.buildFrameEthProof(opts)
+    t.equal(proof.ethtxid, txID.slice(2))
+    t.equal(proof.assetguid, token.assetGuid)
+    t.equal(proof.amount, token.amount)
+    const address = opts.expectedPayment.destination
+    t.equal(proof.destinationaddress, address)
+
+    const client = new SyscoinJSLib(null, undefined, opts.network)
+    const funding = { address, txid: 'aa'.repeat(32), vout: 0, confirmations: 1, value: '10000000' }
+    const { psbt } = await client.assetAllocationMint(opts, {}, undefined, address, new utils.BN(10), address,
+      { assets: [], utxos: [funding] })
+    const tx = utils.bitcoinjs.Transaction.fromBuffer(psbt.data.globalMap.unsignedTx.toBuffer())
+    t.equal(tx.version, 140)
+    const data = utils.bitcoinjs.script.decompile(tx.outs.find(o => o.script[0] === 106).script)[1]
+    const { allocation } = bufferUtils.deserializeMintSyscoin(Buffer.from(data))
+    t.equal(allocation.length, 1)
+    t.equal(allocation[0].assetGuid, token.assetGuid)
+    t.equal(allocation[0].values[0].value.toString(10), token.amount)
+    const out = tx.outs[Number(allocation[0].values[0].n)]
+    t.equal(utils.bitcoinjs.address.fromOutputScript(out.script, opts.network), address)
+  }
+})
+
+test('A Frame vault event alone cannot authorize an unspecified or different token transfer', async t => {
+  const old = tokenFixture(erc20)
+  old.opts.expectedPayment = fixture().opts.expectedPayment
+  t.ok(await utils.buildEthProof(old.opts) instanceof Error, 'native-only dapp cannot claim a token')
+  const stale = tokenFixture(erc721)
+  stale.opts.expectedPayment.tokenId = '7'
+  const pending = utils.buildEthProof(stale.opts)
+  stale.opts.expectedPayment.tokenId = '123'
+  t.ok(await pending instanceof Error, 'a later edit cannot replace the requested token ID')
+  const missing = tokenFixture(erc20)
+  for (const field of ['assetAddr', 'tokenId', 'rawValue']) delete missing.opts.expectedPayment[field]
+  t.ok(await utils.buildEthProof(missing.opts) instanceof Error, 'matching event fields alone are insufficient')
+  const cases = {
+    'wrong token contract': { assetAddr: sender },
+    'missing address': { assetAddr: undefined },
+    'missing token ID': { tokenId: undefined },
+    'missing raw units': { rawValue: undefined },
+    'missing amount': { amount: undefined },
+    'missing GUID': { assetGuid: undefined },
+    'wrong ID': { tokenId: '7' },
+    'wrong raw units': { rawValue: '6' },
+    'noncanonical ID': { tokenId: '0123' },
+    'oversized ID': { tokenId: (1n << 256n).toString() },
+    'numeric raw units': { rawValue: 5 },
+    'wrong event amount': { amount: '6' },
+    'wrong event GUID': { assetGuid: '30064771115' },
+    'wrong freezer': { freezer: payer }
+  }
+  for (const [label, edit] of Object.entries(cases)) {
+    const { opts } = tokenFixture(erc1155)
+    Object.assign(opts.expectedPayment, edit)
+    t.ok(await utils.buildEthProof(opts) instanceof Error, label)
+  }
+  const native = fixture()
+  Object.assign(native.opts.expectedPayment, { assetAddr: erc20.assetAddr, tokenId: '0', rawValue: erc20.rawValue })
+  t.ok(await utils.buildEthProof(native.opts) instanceof Error, 'token request cannot accept native SYS')
+})
+
+test('Frame token deposit constraints hold with matching roots and expected fields', async t => {
+  const cases = {
+    'zero contract': { assetAddr: toBeHex(0, 20) },
+    'zero raw units': { rawValue: '0' },
+    'zero event amount': { amount: '0' },
+    'oversized event amount': { amount: '1000000000000000000' },
+    'native GUID': { assetGuid: '123456' },
+    'zero asset ID': { assetGuid: '0' },
+    'reserved low word': { ...erc721, assetGuid: ((7n << 32n) + 123456n).toString() },
+    'zero low word': { ...erc721, assetGuid: (7n << 32n).toString() },
+    'oversized GUID': { ...erc721, assetGuid: ((1n << 64n) + 42n).toString() },
+    'ERC20 token ID': { tokenId: '1' },
+    'missing indexed token ID': { ...erc721, tokenId: '0' },
+    'indexed quantity mismatch': { ...erc1155, amount: '6' }
+  }
+  for (const [label, edit] of Object.entries(cases)) {
+    const { opts } = tokenFixture({ ...erc20, ...edit })
+    t.ok(await utils.buildEthProof(opts) instanceof Error, label)
+  }
+  const edits = {
+    'attached SYS': x => { x.frames[4][4] = uint(1) },
+    'address padding': x => { x.frames[4][5] = x.frames[4][5].slice(0, 74) + '01' + x.frames[4][5].slice(76) },
+    'trailing bytes': x => { x.frames[4][5] += '00' },
+    'payer instead of sender': x => { x.event.topics[2] = toBeHex(payer, 32) },
+    'unsuccessful frame': x => { x.results[4].status = '0x0' }
+  }
+  for (const [label, edit] of Object.entries(edits)) {
+    const { opts } = tokenFixture(erc20, edit)
+    t.ok(await utils.buildEthProof(opts) instanceof Error, label)
+  }
+})
