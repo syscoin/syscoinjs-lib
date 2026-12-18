@@ -2,6 +2,7 @@ const utils = require('./utils')
 const syscointx = require('syscointx-js')
 const BN = require('bn.js')
 const ownedBlockbookReads = new WeakMap()
+const MAX_FRAME_MINT_SCRIPT_BYTES = 40000
 
 /* Syscoin
 Purpose: Top level object used by consuming libraries to craft Syscoin/Bitcoin transactions. For Syscoin SPT support is provided
@@ -461,6 +462,18 @@ function validateBridgeMintResultShape (res, targetAssetGuid, assetOpts) {
       'INVALID_BRIDGE_MINT_PAYLOAD',
       'Bridge mint OP_RETURN payload must contain only the asset allocation and mint proof'
     )
+  }
+  const dataOutput = res.outputs.find(output => output.script && output.script[0] === utils.bitcoinjs.opcodes.OP_RETURN)
+  const frameMint = assetOpts.txpos > 0 && assetOpts.receiptpos > 0 &&
+    assetOpts.txparentnodes[assetOpts.txpos - 1] === 6 && assetOpts.receiptparentnodes[assetOpts.receiptpos - 1] === 6
+  const scriptLimit = frameMint ? MAX_FRAME_MINT_SCRIPT_BYTES : 10000
+  const script = Buffer.from(dataOutput.script)
+  const canonical = Buffer.from(utils.bitcoinjs.script.compile([utils.bitcoinjs.opcodes.OP_RETURN, expectedPayload]))
+  // The enclosing claim includes allocation and push overhead beyond the two trie buffers.
+  if (script.length > scriptLimit || (script.length > 10000 &&
+    (BigInt(dataOutput.value.toString()) !== 0n || !script.equals(canonical)))) {
+    throw bridgeBurnError('BRIDGE_MINT_CARRIER_LIMIT', 'Bridge mint exceeds Core relay carrier policy',
+      { scriptBytes: script.length, scriptLimit })
   }
 }
 

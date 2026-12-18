@@ -343,7 +343,7 @@ async function buildProof (provider, opts, policy) {
     return value
   })
   const receiptProof = trieProof(encoded, index, rpc.receiptsRoot)
-  check(proof.parents.length + receiptProof.parents.length < 200000, 'Mint proofs exceed standard transaction size')
+  check(proof.parents.length + receiptProof.parents.length < 200000, 'Mint proof buffers exceed construction limit')
   const payment = depositPayment(tx, receipts[index], network, expectedPayment, policy)
   return {
     ethtxid: id.slice(2),
