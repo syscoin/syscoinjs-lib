@@ -708,3 +708,44 @@ test('bridge mint post-build validation rejects trailing payload bytes', async t
   }
   t.end()
 })
+
+test('bridge mint checks complete relay carrier before creating a PSBT', async t => {
+  const original = syscointx.assetAllocationMint
+  try {
+    for (const [frame, bytes, accepted, variant] of [[false, 10000, true], [false, 10001, false],
+      [true, 10001, true], [true, 40000, true], [true, 40001, false],
+      [true, 20000, false, 'nonzero'], [true, 20000, false, 'noncanonical']]) {
+      const options = mintAssetOpts()
+      if (frame) {
+        options.txparentnodes[0] = 6
+        options.receiptparentnodes[0] = 6
+      }
+      const allocations = [{ assetGuid: TARGET_ASSET, values: [{ n: 0, value: new BN(500) }] }]
+      const encode = () => opReturnForMint(allocations, options)
+      options.txparentnodes = Buffer.concat([options.txparentnodes, Buffer.alloc(bytes - encode().length)])
+      while (encode().length > bytes) options.txparentnodes = options.txparentnodes.subarray(0, -1)
+      while (encode().length < bytes) options.txparentnodes = Buffer.concat([options.txparentnodes, Buffer.alloc(1)])
+      const result = goodMintBuilderResult(options)
+      t.equal(result.outputs[1].script.length, bytes, 'fixture includes allocation, length and push overhead')
+      if (variant === 'nonzero') result.outputs[1].value = new BN(1)
+      if (variant === 'noncanonical') {
+        const payload = Buffer.from(utils.bitcoinjs.script.decompile(result.outputs[1].script)[1])
+        const push = Buffer.alloc(6)
+        push[0] = 0x6a
+        push[1] = 0x4e
+        push.writeUInt32LE(payload.length, 2)
+        result.outputs[1].script = Buffer.concat([push, payload])
+      }
+      syscointx.assetAllocationMint = () => result
+      const client = new Syscoin(null, null, utils.syscoinNetworks.testnet)
+      let created = false
+      client.createPSBTFromRes = async res => { created = true; return res }
+      const value = await client.assetAllocationMint(options, {}, assetMapFor(), ADDRESS, new BN(10), null, utxoFixture()).catch(e => e)
+      t.equal(created, accepted, `${frame ? 'Frame' : 'legacy'} ${bytes}-byte carrier`)
+      if (!accepted) t.equal(value.code, 'BRIDGE_MINT_CARRIER_LIMIT')
+    }
+  } finally {
+    syscointx.assetAllocationMint = original
+  }
+  t.end()
+})

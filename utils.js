@@ -115,7 +115,6 @@ const syscoinXPubTypes = { mainnet: { zprv: syscoinNetworks.mainnet.bip32.privat
 const syscoinSLIP44 = 57
 const bitcoinSLIP44 = 0
 const VaultManager = '0x28bD37C0926575f2568ea8f297c0745EF16174Ab'
-const tokenFreezeFunction = '0b8914e27c9a6c88836bc5547f82ccf331142c761f84e9f1d36934a6a31eefad' // token freeze function signature
 const axiosConfig = { withCredentials: false }
 
 // Detect availability of fetch in a safe, cross-environment way
@@ -1233,6 +1232,8 @@ function paymentAddressFromCommitment (paymentCommitment, network) {
   return bjs.address.toBech32(branch, 2, network.bech32)
 }
 
+// Core rejects a vault receipt containing the retired event, even alongside a valid payment.
+const rejectedFreezeTopic = keccak256(Buffer.from('TokenFreeze(uint64,address,uint256,string)'))
 const paymentFreezeTopic = keccak256(Buffer.from('TokenFreezeP2MR(uint64,address,uint256,bytes32)')).slice(2)
 
 // Sysgeth types.Header RLP order. Quantities use minimal big-endian bytes.
@@ -1266,113 +1267,28 @@ function rpcHeaderBytes (block) {
   })
 }
 
-function checkProofHeader (proofHeader, canonicalHeader, minimumLength) {
-  // eth-object retains fields through London. Check every retained field;
-  // the canonical hash below commits to all RPC header fields.
-  if (proofHeader.length < minimumLength || proofHeader.length > canonicalHeader.length ||
-      !proofHeader.every((field, i) => Buffer.from(field).equals(canonicalHeader[i]))) {
-    throw new Error('Proof header mismatch')
-  }
-}
-
-/* buildEthProof
-Purpose: Build Ethereum SPV proof using eth-proof library
-Param assetOpts: Required. Object containing web3url and ethtxid fields populated
-Returns: Returns JSON object in response, SPV proof object in JSON
-*/
-async function buildEthProof (assetOpts) {
-  const { VerifyProof, GetProof } = require('eth-proof')
-  const { encode } = require('eth-util-lite')
-  const { Log } = require('eth-object')
-  const { Transaction } = require('ethers/transaction')
-  const ethProof = new GetProof(assetOpts.web3url)
-  const web3Provider = new JsonRpcProvider(assetOpts.web3url)
+// Select the trusted network and pinned manager here. A deposit or RPC
+// response cannot choose another vault. Caller-owned providers stay open.
+async function buildFrameEthProof (assetOpts) {
+  if (assetOpts?.frameDepositsOnly !== true) return new Error('Frame deposit policy required')
+  let owned
   try {
-    const txHash = assetOpts.ethtxid.startsWith('0x') ? assetOpts.ethtxid : `0x${assetOpts.ethtxid}`
-    let result = await ethProof.transactionProof(txHash)
-    const txObj = await VerifyProof.getTxFromTxProofAt(result.txProof, result.txIndex)
-    const serialized = txObj.serialize()
-    if (keccak256(serialized) !== txHash.toLowerCase()) throw new Error('Proven transaction hash mismatch')
-    const transaction = Transaction.from('0x' + serialized.toString('hex'))
-    if (transaction.to?.toLowerCase() !== VaultManager.toLowerCase()) throw new Error('Proven transaction must call the vault directly')
-    if (![0, 1, 2].includes(transaction.type)) throw new Error('Unsupported vault transaction type')
-    const txvalue = txObj.hex.substring(2) // Core expects the transaction payload without its type prefix
-    let destinationaddress
-    let paymentCommitment
-    const txroot = result.header[4].toString('hex')
-    const txRootFromProof = VerifyProof.getRootFromProof(result.txProof)
-    if (txroot !== txRootFromProof.toString('hex')) {
-      throw new Error('TxRoot mismatch')
+    if (!assetOpts.provider) {
+      if (typeof assetOpts.web3url !== 'string' || !assetOpts.web3url) throw new Error('Missing NEVM RPC URL')
+      owned = new JsonRpcProvider(assetOpts.web3url, assetOpts.network?.bech32 === 'sys' ? 57 : 5700, { staticNetwork: true })
     }
-    const txparentnodes = encode(result.txProof).toString('hex')
-    const txpath = encode(result.txIndex).toString('hex')
-    const height = BigInt('0x' + (result.header[8].toString('hex') || '0'))
-    if (height > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('Invalid proof block number')
-    const blocknumber = Number(height)
-    const block = await web3Provider.send('eth_getBlockByNumber', ['0x' + height.toString(16), false])
-    if (!block || !/^0x[0-9a-f]{64}$/i.test(block.hash)) throw new Error('Invalid RPC block')
-    const canonicalHeader = rpcHeaderBytes(block)
-    checkProofHeader(result.header, canonicalHeader, block.baseFeePerGas == null ? 15 : 16)
-    const blockhash = keccak256(encode(canonicalHeader)).slice(2)
-    if (blockhash !== block.hash.slice(2).toLowerCase()) throw new Error('BlockHash mismatch')
-    const txIndex = Number(result.txIndex)
-    if (!Number.isSafeInteger(txIndex) || txIndex < 0 || block.transactions?.[txIndex]?.toLowerCase() !== txHash.toLowerCase()) {
-      throw new Error('Transaction index mismatch')
-    }
-    const receiptroot = canonicalHeader[5].toString('hex')
-    result = await ethProof.receiptProof(txHash)
-    checkProofHeader(result.header, canonicalHeader, block.baseFeePerGas == null ? 15 : 16)
-    if (Number(result.txIndex) !== txIndex) throw new Error('Receipt index mismatch')
-    const txReceipt = await VerifyProof.getReceiptFromReceiptProofAt(result.receiptProof, result.txIndex)
-    if (!Buffer.from(txReceipt.postTransactionState).equals(Buffer.from([1]))) throw new Error('Proven transaction did not succeed')
-    const receiptRootFromProof = VerifyProof.getRootFromProof(result.receiptProof)
-    if (receiptroot !== receiptRootFromProof.toString('hex')) {
-      throw new Error('ReceiptRoot mismatch')
-    }
-    const receiptparentnodes = encode(result.receiptProof).toString('hex')
-    const receiptvalue = txReceipt.hex.substring(2) // remove hex prefix
-    const expected = assetOpts.expectedPayment
-    let amount
-    let assetguid
-    for (const rawLog of txReceipt.setOfLogs) {
-      const log = Log.fromRaw(rawLog).toObject()
-      const topic = log.topics?.[0]?.toString('hex').toLowerCase()
-      if (log.address.toLowerCase() !== VaultManager.toLowerCase() ||
-          (topic !== paymentFreezeTopic && topic !== tokenFreezeFunction)) continue
-      if (log.topics.length !== 3) throw new Error('Invalid vault freeze topics')
-      const guid = web3.utils.hexToNumberString('0x' + log.topics[1].toString('hex'))
-      if (topic === tokenFreezeFunction) {
-        if (expected) throw new Error('Proven payment does not match the transfer')
-        if (txReceipt.setOfLogs.length > 10) throw new Error('Legacy mint receipt exceeds ten logs')
-        const decoded = web3.eth.abi.decodeParameters(['uint', 'string'], log.data)
-        amount = decoded[0].toString()
-        destinationaddress = decoded[1].trim()
-        assetguid = guid
-        break
-      }
-      if (!/^0x[0-9a-f]{128}$/i.test(log.data)) throw new Error('Invalid vault payment data')
-      if (!/^0{48}[0-9a-f]{16}$/i.test(log.topics[1].toString('hex')) ||
-          !/^0{24}[0-9a-f]{40}$/i.test(log.topics[2].toString('hex')) || guid === '0') throw new Error('Invalid vault payment topics')
-      const decoded = web3.eth.abi.decodeParameters(['uint256', 'bytes32'], log.data)
-      const commitment = decoded[1].slice(2)
-      const destination = paymentAddressFromCommitment(commitment, assetOpts.network)
-      const payer = '0x' + log.topics[2].toString('hex').slice(-40)
-      if (expected && (commitment !== expected.commitment || destination !== expected.destination ||
-          decoded[0].toString() !== expected.amount || guid !== expected.assetGuid || payer !== expected.freezer?.toLowerCase())) {
-        throw new Error('Proven payment does not match the transfer')
-      }
-      paymentCommitment = commitment
-      destinationaddress = destination
-      assetguid = guid
-      amount = decoded[0].toString()
-      break
-    }
-    if (amount === undefined) throw new Error('Proven payment does not match the transfer')
-    const ethtxid = keccak256(Buffer.from(txvalue, 'hex')).slice(2)
-    return { ethtxid, blockhash, assetguid, paymentCommitment, destinationaddress, amount, txvalue, txroot, txparentnodes, txpath, blocknumber, receiptvalue, receiptroot, receiptparentnodes }
-  } catch (e) {
-    console.log('Exception: ' + e.message)
-    return e
+    return await require('./frame-proof').buildProof(assetOpts.provider || owned, assetOpts, {
+      headerBytes: rpcHeaderBytes,
+      genesis: genesisByPrefix[assetOpts.network?.bech32],
+      vault: VaultManager.toLowerCase(),
+      rejectedFreezeTopic,
+      paymentTopic: '0x' + paymentFreezeTopic,
+      paymentAddress: paymentAddressFromCommitment
+    })
+  } catch (err) {
+    return err instanceof Error ? err : new Error('Frame proof failed')
+  } finally {
+    if (owned) owned.destroy()
   }
 }
 
@@ -2292,7 +2208,9 @@ module.exports = {
   fetchBackendBlock,
   fetchEstimateFee,
   sendRawTransaction,
-  buildEthProof,
+  buildFrameEthProof,
+  validateFrameReceipts: (tx, results) => require('./frame-proof').validateFrameReceipts(tx, results),
+  decodeFrameTransaction: raw => require('./frame-proof').decodeFrameTransaction(raw),
   paymentAddressFromCommitment,
   shrincsPaymentSuiteActive,
   signWithWIF,

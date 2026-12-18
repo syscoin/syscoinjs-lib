@@ -98,7 +98,7 @@ These are some supporting functions used to support the library like working wit
 - [fetchBackendAccount()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L116)
 - [sendRawTransaction()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L150)
 - [fetchBackendRawTx()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L172)
-- [buildEthProof()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L190)
+- [buildFrameEthProof()](#nevm-frame-deposits)
 - [sanitizeBlockbookUTXOs()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L277)
 
 Transaction builders take a BN fee rate in satoshis per virtual byte. PoDA funding includes one additional virtual byte for every complete 100 bytes of sidecar data.
@@ -133,6 +133,46 @@ These are the HDSigner exported functions, HDSigner is used to manage creating a
 - [getRootNode()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L636)
 
 
+### NEVM Frame deposits
+
+Deploy this SDK only after outstanding deposits have settled and the vault has
+switched to Frames. Set `frameDepositsOnly: true` in the options passed to
+`utils.buildFrameEthProof` or `assetAllocationMint`. Pass no asset map. The SDK
+derives the output from the verified payment. A missing or false policy stops automatic proof construction before RPC or signing.
+The SDK builds and checks both inclusion proofs from the same block. Only
+a successful type-6 vault deposit can supply the payment. Other transaction
+types may occur as siblings in the block. A retired vault event invalidates
+the deposit even if the same receipt contains a P2MR payment.
+
+Use the canonical Frame transaction ID in `ethtxid`. Pass the Syscoin network
+(`sys` for 57, `tsys` for 5700) to the proof helper and either `web3url` or a
+provider implementing `send(method, params)`. The required `expectedPayment`
+fields are `freezer` (Frame sender with 0x prefix), `commitment` (64 lowercase
+hex characters), `destination` (P2MR address), `amount` and `assetGuid`.
+Use canonical decimal strings for the expected amount and GUID from the
+vault event. Only the authenticated event supplies the mint allocation.
+
+For native SYS use `assetGuid: "123456"` and the expected amount in satoshis.
+For a token return, also specify `assetAddr` (the nonzero 20-byte token contract
+with 0x prefix), `rawValue` and `tokenId` (decimal uint256 strings). The successful
+vault call must carry zero native SYS and match those exact arguments.
+
+| Deposit | rawValue | tokenId | amount | assetGuid |
+|---|---:|---:|---:|---:|
+| One ERC-20 token with six decimals | "1000000" | "0" | "100000000" | "42" |
+| ERC-721 | "1" | "123" | "1" | "30064771114" |
+| Five ERC-1155 units | "5" | "123" | "5" | "30064771114" |
+
+These independent examples use asset ID 42. For indexed tokens the upper
+32 bits of the GUID hold the vault's registered index (7 here). The contract's
+token ID (123 here) is a separate calldata argument. ERC-20 uses index zero.
+Obtain the expected asset mapping and amounts from the reviewed transfer.
+The SDK checks them against the call and event without querying token metadata.
+
+The Frame helper confirms both trie roots and the matching vault call and event.
+It needs full transaction raw bytes and nested Frame receipts from Sysgeth.
+The caller still checks finality and waits for Core to record the NEVM roots.
+
 ## Examples
 If you are looking to generate addresses, use WIFs or anything specific around crafting or doing blockchainy things not related to transaction creation, you may use [bitcoinjs-lib](https://github.com/bitcoinjs/bitcoinjs-lib) and use the Syscoin network parameters (see [utils.js](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L10) for the exported syscoinNetworks parameters).
 
@@ -148,7 +188,7 @@ Otherwise, pull requests are appreciated.
 - [Burning SYS for SYSX SPT](https://github.com/syscoin/syscoinjs-lib-examples/blob/master/index.js#L164)
 - [Burning SPT for SysEtheruem bridge](https://github.com/syscoin/syscoinjs-lib-examples/blob/master/index.js#L193)
 - [Minting SPT from SysEthereum bridge (custom proof)](https://github.com/syscoin/syscoinjs-lib-examples/blob/master/index.js#L221)
-- [Minting SPT from SysEthereum bridge (automated with txid)](https://github.com/syscoin/syscoinjs-lib-examples/blob/master/index.js#L262)
+- [Building an NEVM Frame deposit proof](#nevm-frame-deposits)
 
 If you have a use case that you feel could be listed here, please [ask for it](https://github.com/syscoin/syscoinjs-lib/issues/new)!
 
@@ -221,12 +261,12 @@ try {
   console.log('Fee spent:', result.fee);
 } catch (error) {
   console.error('Transaction creation failed:', error.message);
-  
+
   // Access structured error data
   if (error.code === 'INSUFFICIENT_FUNDS' && error.shortfall) {
     console.error('Short by:', error.shortfall, 'satoshis');
   }
-  
+
   if (error.remainingFee) {
     console.error('Remaining fee that could not be deducted:', error.remainingFee);
   }
@@ -269,8 +309,6 @@ This library consumes [syscointx-js](https://github.com/syscoin/syscointx-js) fo
 - [varuint-bitcoin](https://github.com/bitcoinjs/varuint-bitcoin) - encode/decode number as bitcoin variable length integer
 - [BIP84](https://github.com/Anderson-Juhasc/bip84) - P2WPKH/P2WSH HD wallet derivation library for BECH32 addresses
 - [axios](https://github.com/axios/axios) - Promise based HTTP client for the browser and node.js. Used for backend communication with a Blockbook API
-- [eth-object](https://github.com/zmitton/eth-object) - Ethereum Trie / LevelDB data from hex, buffers and rpc.
-- [eth-proof](https://github.com/zmitton/eth-proof) - Generalized merkle-patricia-proof module that supports ethereum state proofs. Used for Eth SPV proofs.
 - [rlp](https://github.com/ethereumjs/rlp) - Recursive Length Prefix Encoding for node.js.
 - [web3](https://github.com/ethereum/web3.js/) - Ethereum JavaScript API which connects to the Generic JSON-RPC spec.
 
