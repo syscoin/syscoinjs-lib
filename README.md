@@ -98,7 +98,7 @@ These are some supporting functions used to support the library like working wit
 - [fetchBackendAccount()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L116)
 - [sendRawTransaction()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L150)
 - [fetchBackendRawTx()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L172)
-- [buildEthProof()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L190)
+- [buildFrameEthProof()](#nevm-frame-deposits)
 - [sanitizeBlockbookUTXOs()](https://github.com/syscoin/syscoinjs-lib/blob/master/utils.js#L277)
 
 Transaction builders take a BN fee rate in satoshis per virtual byte. PoDA funding includes one additional virtual byte for every complete 100 bytes of sidecar data.
@@ -135,11 +135,14 @@ These are the HDSigner exported functions, HDSigner is used to manage creating a
 
 ### NEVM Frame deposits
 
-Select the deposit policy from trusted chain configuration. When a drained vault
-requires Frames, set `frameDepositsOnly: true` in the options passed to
-`utils.buildEthProof` or `assetAllocationMint`. Pass no asset map. The SDK
-derives the output from the verified payment. A missing Frame proof fails the
-request. Explicit `false` and omitted policy retain the historical proof path.
+Deploy this SDK only after outstanding deposits have settled and the vault has
+switched to Frames. Set `frameDepositsOnly: true` in the options passed to
+`utils.buildFrameEthProof` or `assetAllocationMint`. Pass no asset map. The SDK
+derives the output from the verified payment. A missing or false policy stops automatic proof construction before RPC or signing.
+The SDK builds and checks both inclusion proofs from the same block. Only
+a successful type-6 vault deposit can supply the payment. Other transaction
+types may occur as siblings in the block. A retired vault event invalidates
+the deposit even if the same receipt contains a P2MR payment.
 
 Use the canonical Frame transaction ID in `ethtxid`. Pass the Syscoin network
 (`sys` for 57, `tsys` for 5700) to the proof helper and either `web3url` or a
@@ -185,7 +188,7 @@ Otherwise, pull requests are appreciated.
 - [Burning SYS for SYSX SPT](https://github.com/syscoin/syscoinjs-lib-examples/blob/master/index.js#L164)
 - [Burning SPT for SysEtheruem bridge](https://github.com/syscoin/syscoinjs-lib-examples/blob/master/index.js#L193)
 - [Minting SPT from SysEthereum bridge (custom proof)](https://github.com/syscoin/syscoinjs-lib-examples/blob/master/index.js#L221)
-- [Minting SPT from SysEthereum bridge (automated with txid)](https://github.com/syscoin/syscoinjs-lib-examples/blob/master/index.js#L262)
+- [Building an NEVM Frame deposit proof](#nevm-frame-deposits)
 
 If you have a use case that you feel could be listed here, please [ask for it](https://github.com/syscoin/syscoinjs-lib/issues/new)!
 
@@ -258,12 +261,12 @@ try {
   console.log('Fee spent:', result.fee);
 } catch (error) {
   console.error('Transaction creation failed:', error.message);
-  
+
   // Access structured error data
   if (error.code === 'INSUFFICIENT_FUNDS' && error.shortfall) {
     console.error('Short by:', error.shortfall, 'satoshis');
   }
-  
+
   if (error.remainingFee) {
     console.error('Remaining fee that could not be deducted:', error.remainingFee);
   }
@@ -306,8 +309,6 @@ This library consumes [syscointx-js](https://github.com/syscoin/syscointx-js) fo
 - [varuint-bitcoin](https://github.com/bitcoinjs/varuint-bitcoin) - encode/decode number as bitcoin variable length integer
 - [BIP84](https://github.com/Anderson-Juhasc/bip84) - P2WPKH/P2WSH HD wallet derivation library for BECH32 addresses
 - [axios](https://github.com/axios/axios) - Promise based HTTP client for the browser and node.js. Used for backend communication with a Blockbook API
-- [eth-object](https://github.com/zmitton/eth-object) - Ethereum Trie / LevelDB data from hex, buffers and rpc.
-- [eth-proof](https://github.com/zmitton/eth-proof) - Generalized merkle-patricia-proof module that supports ethereum state proofs. Used for Eth SPV proofs.
 - [rlp](https://github.com/ethereumjs/rlp) - Recursive Length Prefix Encoding for node.js.
 - [web3](https://github.com/ethereum/web3.js/) - Ethereum JavaScript API which connects to the Generic JSON-RPC spec.
 

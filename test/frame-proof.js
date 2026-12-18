@@ -141,7 +141,7 @@ test('Frame mint binds both proofs, transaction ID and payment at the same index
   t.notEqual(v.txID, keccak256('0x' + v.raw.slice(4)))
   t.equal(decoded.sender, sender)
   t.equal(utils.validateFrameReceipts(decoded, v.receipts[2].frameReceipts), true)
-  const proof = await utils.buildEthProof(v.opts)
+  const proof = await utils.buildFrameEthProof(v.opts)
   t.deepEqual(proof, {
     ethtxid: v.txID.slice(2),
     blockhash: v.block.hash.slice(2),
@@ -165,11 +165,22 @@ test('Frame mint binds both proofs, transaction ID and payment at the same index
   t.deepEqual(await utils.buildFrameEthProof({ ...v.opts, ethtxid: v.txID.slice(2) }), proof)
   const pending = fixture()
   pending.opts.expectedPayment.amount = '1'
-  const result = utils.buildEthProof(pending.opts)
+  const result = utils.buildFrameEthProof(pending.opts)
   pending.opts.expectedPayment.amount = '100000000'
   t.ok(await result instanceof Error, 'a later edit cannot replace the requested payment')
   const unrelated = fixture(({ results }) => { results[3].status = '0x0'; results[3].logs = [] })
-  t.equal((await utils.buildEthProof(unrelated.opts)).ethtxid, v.txID.slice(2))
+  t.equal((await utils.buildFrameEthProof(unrelated.opts)).ethtxid, v.txID.slice(2))
+})
+
+test('Core rejects the old vault event even with a valid Frame payment', async t => {
+  const oldTopic = id('TokenFreeze(uint64,address,uint256,string)')
+  const mixed = address => fixture(({ results, event }) => {
+    results[4].logs.push({ ...event, address, topics: [oldTopic, ...event.topics.slice(1)] })
+  })
+  const rejected = mixed(vault)
+  t.equal((await utils.buildFrameEthProof(rejected.opts)).message, 'Unexpected legacy deposit')
+  const unrelated = mixed(sender)
+  t.equal((await utils.buildFrameEthProof(unrelated.opts)).ethtxid, unrelated.txID.slice(2))
 })
 
 test('Frame deposit checks apply even when the roots match the supplied records', async t => {
@@ -191,7 +202,7 @@ test('Frame deposit checks apply even when the roots match the supplied records'
     'trailing calldata': x => { x.frames[4][5] += '00' }
   }
   for (const [label, edit] of Object.entries(cases)) {
-    const result = await utils.buildEthProof(fixture(edit).opts)
+    const result = await utils.buildFrameEthProof(fixture(edit).opts)
     t.ok(result instanceof Error, label)
   }
 })
@@ -219,7 +230,7 @@ test('Frame mode rejects legacy, mixed-block inconsistencies and substituted pay
   for (const [label, edit] of Object.entries(cases)) {
     const v = fixture()
     edit(v)
-    t.ok(await utils.buildEthProof(v.opts) instanceof Error, label)
+    t.ok(await utils.buildFrameEthProof(v.opts) instanceof Error, label)
   }
   const v = fixture()
   const client = new SyscoinJSLib(null, undefined, v.opts.network)
@@ -276,15 +287,15 @@ test('Frame token mints use the vault GUID and amount at the P2MR destination', 
 test('A Frame vault event alone cannot authorize an unspecified or different token transfer', async t => {
   const old = tokenFixture(erc20)
   old.opts.expectedPayment = fixture().opts.expectedPayment
-  t.ok(await utils.buildEthProof(old.opts) instanceof Error, 'native-only dapp cannot claim a token')
+  t.ok(await utils.buildFrameEthProof(old.opts) instanceof Error, 'native-only dapp cannot claim a token')
   const stale = tokenFixture(erc721)
   stale.opts.expectedPayment.tokenId = '7'
-  const pending = utils.buildEthProof(stale.opts)
+  const pending = utils.buildFrameEthProof(stale.opts)
   stale.opts.expectedPayment.tokenId = '123'
   t.ok(await pending instanceof Error, 'a later edit cannot replace the requested token ID')
   const missing = tokenFixture(erc20)
   for (const field of ['assetAddr', 'tokenId', 'rawValue']) delete missing.opts.expectedPayment[field]
-  t.ok(await utils.buildEthProof(missing.opts) instanceof Error, 'matching event fields alone are insufficient')
+  t.ok(await utils.buildFrameEthProof(missing.opts) instanceof Error, 'matching event fields alone are insufficient')
   const cases = {
     'wrong token contract': { assetAddr: sender },
     'missing address': { assetAddr: undefined },
@@ -304,11 +315,11 @@ test('A Frame vault event alone cannot authorize an unspecified or different tok
   for (const [label, edit] of Object.entries(cases)) {
     const { opts } = tokenFixture(erc1155)
     Object.assign(opts.expectedPayment, edit)
-    t.ok(await utils.buildEthProof(opts) instanceof Error, label)
+    t.ok(await utils.buildFrameEthProof(opts) instanceof Error, label)
   }
   const native = fixture()
   Object.assign(native.opts.expectedPayment, { assetAddr: erc20.assetAddr, tokenId: '0', rawValue: erc20.rawValue })
-  t.ok(await utils.buildEthProof(native.opts) instanceof Error, 'token request cannot accept native SYS')
+  t.ok(await utils.buildFrameEthProof(native.opts) instanceof Error, 'token request cannot accept native SYS')
 })
 
 test('Frame token deposit constraints hold with matching roots and expected fields', async t => {
@@ -328,7 +339,7 @@ test('Frame token deposit constraints hold with matching roots and expected fiel
   }
   for (const [label, edit] of Object.entries(cases)) {
     const { opts } = tokenFixture({ ...erc20, ...edit })
-    t.ok(await utils.buildEthProof(opts) instanceof Error, label)
+    t.ok(await utils.buildFrameEthProof(opts) instanceof Error, label)
   }
   const edits = {
     'attached SYS': x => { x.frames[4][4] = uint(1) },
@@ -339,6 +350,6 @@ test('Frame token deposit constraints hold with matching roots and expected fiel
   }
   for (const [label, edit] of Object.entries(edits)) {
     const { opts } = tokenFixture(erc20, edit)
-    t.ok(await utils.buildEthProof(opts) instanceof Error, label)
+    t.ok(await utils.buildFrameEthProof(opts) instanceof Error, label)
   }
 })

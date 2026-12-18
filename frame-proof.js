@@ -284,7 +284,7 @@ function depositPayment (tx, receipt, network, expected, policy) {
     for (const log of result.logs) {
       if (hex(log.address, 20) !== vault || !log.topics.length) continue
       const topic = hex(log.topics[0], 32)
-      check(topic !== policy.legacyTopic, 'Unexpected legacy deposit')
+      check(topic !== policy.rejectedFreezeTopic, 'Unexpected legacy deposit')
       if (topic !== policy.paymentTopic) continue
       check(i === index && !payment && log.topics.length === 3, 'Ambiguous or misplaced vault payment')
       const data = hex(log.data, 64)

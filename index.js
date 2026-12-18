@@ -920,22 +920,21 @@ Syscoin.prototype.assetAllocationBurn = async function (assetOpts, txOpts, asset
 }
 
 /* assetAllocationMint
-Purpose: Minting new asset using proof-of-lock on Ethereum as a proof to mint tokens on Syscoin.
-Param assetOpts: Optional. If you have the Ethereum TXID and want to use eth-proof you can just specify the ethtxid and web3url fields. Fields described below:
-  Field ethtxid. Required. The trasaction that calls freezeBurn() on VaultManager contract
-  Field web3url. Optional. If using eth-proof fully qualified Web3 HTTP-RPC URL that eth-proof needs to obtain the tx proof and receipt proof information needed by Syscoin to valdiate the mint
-  Field blocknumber. Optional if ethtxid/web3url not provided. Block number of transaction including freezeBurn() call
-  Field txvalue. Optional if ethtxid/web3url not provided. Buffer value of the transaction hex encoded in RLP format
-  Field txroot. Optional if ethtxid/web3url not provided. Buffer value of the transaction merkle root encoded in RLP format
-  Field txparentnodes. Optional if ethtxid/web3url not provided. Buffer value of the transaction merkle proof encoded in RLP format
-  Field txpath. Optional if ethtxid/web3url not provided. Buffer value of the merkle path for the transaction and receipt proof
-  Field receiptvalue. Optional if ethtxid/web3url not provided. Buffer value of the transaction receipt hex encoded in RLP format
-  Field receiptroot. Optional if ethtxid/web3url not provided. Buffer value of the receipt merkle root encoded in RLP format
-  Field receiptparentnodes. Optional if ethtxid/web3url not provided. Buffer value of the receipt merkle proof encoded in RLP format
+Purpose: Create a Syscoin mint from the NEVM vault payment.
+Param assetOpts: For proof construction pass frameDepositsOnly: true, the canonical Frame ID in ethtxid,
+  expectedPayment and either provider or web3url. For prebuilt proofs supply the fields below.
+  Field blocknumber. For prebuilt proofs. Block number of transaction including freezeBurn() call
+  Field txvalue. For prebuilt proofs. Buffer value of the transaction hex encoded in RLP format
+  Field txroot. For prebuilt proofs. Buffer value of the transaction merkle root encoded in RLP format
+  Field txparentnodes. For prebuilt proofs. Buffer value of the transaction merkle proof encoded in RLP format
+  Field txpath. For prebuilt proofs. Buffer value of the merkle path for the transaction and receipt proof
+  Field receiptvalue. For prebuilt proofs. Buffer value of the transaction receipt hex encoded in RLP format
+  Field receiptroot. For prebuilt proofs. Buffer value of the receipt merkle root encoded in RLP format
+  Field receiptparentnodes. For prebuilt proofs. Buffer value of the receipt merkle proof encoded in RLP format
 Param txOpts: Optional. Transaction options. Fields are described below:
   Field rbf. Optional. True by default. Replace-by-fee functionality allowing one to bump transaction by increasing fee for UTXOs used.
   Field assetWhiteList. Optional. null by default. Allows UTXO's to be added from assets in the whitelist or the asset being sent
-Param assetMap: Optional. Auto-filled by eth-proof if it is used (pass ethtxid and web3url in assetOpts). Description of Map:
+Param assetMap: Omit for automatic Frame proofs. For prebuilt proofs provide a Map:
   Index assetGuid. Required. Numeric Asset GUID you are sending to
   Value is described below:
     Field changeAddress. Optional. Where asset change outputs will be sent to. If it is not there or null a new change address will be created. If Signer is not set, it will send asset change outputs to sysChangeAddress
@@ -954,6 +953,7 @@ Param redeemOrWitnessScript: Optional. redeemScript for P2SH and witnessScript f
 Returns: PSBT if if Signer is set or result object which is used to create PSBT and sign/send if xpub/address are passed in to fund transaction
 */
 Syscoin.prototype.assetAllocationMint = async function (assetOpts, txOpts, assetMap, sysChangeAddress, feeRate, sysFromXpubOrAddress, utxos, redeemOrWitnessScript) {
+  if (!assetMap && assetOpts?.frameDepositsOnly !== true) throw new Error('Frame deposit policy required')
   if (assetOpts?.frameDepositsOnly === true) {
     // The signer may wait for a new address before proof construction.
     assetOpts = { ...assetOpts, expectedPayment: assetOpts.expectedPayment && { ...assetOpts.expectedPayment } }
@@ -974,8 +974,8 @@ Syscoin.prototype.assetAllocationMint = async function (assetOpts, txOpts, asset
     }
   }
   if (!assetMap) {
-    const ethProof = await utils.buildEthProof({ ...assetOpts, network: this.network })
-    if (ethProof instanceof Error) throw ethProof
+    const frameProof = await utils.buildFrameEthProof({ ...assetOpts, network: this.network })
+    if (frameProof instanceof Error) throw frameProof
     let changeAddress
     if (this.Signer) {
       changeAddress = await this.Signer.getNewChangeAddress()
@@ -987,18 +987,18 @@ Syscoin.prototype.assetAllocationMint = async function (assetOpts, txOpts, asset
       )
     }
     assetMap = new Map([
-      [ethProof.assetguid, { changeAddress, outputs: [{ value: new BN(ethProof.amount), address: ethProof.destinationaddress }] }]
+      [frameProof.assetguid, { changeAddress, outputs: [{ value: new BN(frameProof.amount), address: frameProof.destinationaddress }] }]
     ])
     assetOpts = {
-      ethtxid: Buffer.from(ethProof.ethtxid, 'hex'),
-      blockhash: Buffer.from(ethProof.blockhash, 'hex'),
-      txvalue: Buffer.from(ethProof.txvalue, 'hex'),
-      txroot: Buffer.from(ethProof.txroot, 'hex'),
-      txparentnodes: Buffer.from(ethProof.txparentnodes, 'hex'),
-      txpath: Buffer.from(ethProof.txpath, 'hex'),
-      receiptvalue: Buffer.from(ethProof.receiptvalue, 'hex'),
-      receiptroot: Buffer.from(ethProof.receiptroot, 'hex'),
-      receiptparentnodes: Buffer.from(ethProof.receiptparentnodes, 'hex')
+      ethtxid: Buffer.from(frameProof.ethtxid, 'hex'),
+      blockhash: Buffer.from(frameProof.blockhash, 'hex'),
+      txvalue: Buffer.from(frameProof.txvalue, 'hex'),
+      txroot: Buffer.from(frameProof.txroot, 'hex'),
+      txparentnodes: Buffer.from(frameProof.txparentnodes, 'hex'),
+      txpath: Buffer.from(frameProof.txpath, 'hex'),
+      receiptvalue: Buffer.from(frameProof.receiptvalue, 'hex'),
+      receiptroot: Buffer.from(frameProof.receiptroot, 'hex'),
+      receiptparentnodes: Buffer.from(frameProof.receiptparentnodes, 'hex')
     }
   }
   const bridgeMintOptions = prepareBridgeMintOptions(assetMap)

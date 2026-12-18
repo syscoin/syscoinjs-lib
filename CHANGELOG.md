@@ -1,3 +1,8 @@
+# 2.1.2
+NEVM mint proof construction now requires a type-6 Frame deposit and its
+matching receipt. Drain older deposits before switching. This removes the
+legacy proof builder and its three direct dependencies.
+
 # 2.1.0
 Use the wallet's signing profile to estimate P2MR fees and account for PoDA
 payloads. Verify bridge mint inputs against the selected block and load proof
